@@ -25,7 +25,7 @@
     "debugging"
   ],
   "engines": {
-    "opencode": ">=2.0.0"
+    "opencode": ">=2.4.3"
   },
   "publishConfig": {
     "access": "public"
@@ -46,13 +46,14 @@
     "test": "bun test",
     "typecheck": "tsc --noEmit",
     "build": "bun run scripts/build.ts",
-    "prepublishOnly": "bun run typecheck && bun test && bun run build"
+    "check:package": "bun run scripts/check-package.ts",
+    "prepublishOnly": "bun run typecheck && bun run build && bun test && bun run check:package"
   },
   "peerDependencies": {
-    "@opencode/plugin": ">=2.0.16"
+    "@opencode/plugin": ">=2.4.3"
   },
   "devDependencies": {
-    "@opencode/plugin": "2.0.16",
+    "@opencode/plugin": "2.4.3",
     "@types/bun": "^1.4.1",
     "@types/node": "^24.0.0",
     "typescript": "^5.8.0"
