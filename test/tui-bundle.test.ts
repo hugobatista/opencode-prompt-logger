@@ -5,9 +5,9 @@ import { pathToFileURL } from "node:url"
 
 /**
  * Evaluate the published TUI bundle the way the host does: a normal module
- * import. A fresh checkout has no `dist`; `bun run build` creates it and CI
- * builds before this test. A broken JSX transform fails here rather than in a
- * user's terminal.
+ * import, then `setup` against a small context. A fresh checkout has no
+ * `dist`; `bun run build` creates it and CI builds before this test. A broken
+ * JSX transform or a bad slot/command fails here, not in a user's terminal.
  */
 const bundle = join(import.meta.dir, "..", "dist", "tui.js")
 
@@ -18,6 +18,36 @@ if (existsSync(bundle)) {
       expect(module.default).toBeDefined()
       expect(module.default?.id).toBe("prompt-logger.tui")
       expect(typeof module.default?.setup).toBe("function")
+    })
+
+    test("registers the session panel and the /prompt-log command", async () => {
+      const module = (await import(pathToFileURL(bundle).href)) as {
+        default: { setup: (ctx: unknown) => (() => void) | void }
+      }
+      const slots: Array<Record<string, unknown>> = []
+      const layers: Array<{ commands?: Array<Record<string, unknown>> }> = []
+      const ctx = {
+        ui: {
+          slot: (claim: Record<string, unknown>) => {
+            slots.push(claim)
+            return () => {}
+          },
+          panel: { open: () => true, current: () => undefined, close: () => {} },
+          toast: { show: () => {} },
+        },
+        keymap: {
+          layer: (factory: () => { commands?: Array<Record<string, unknown>> }) => {
+            layers.push(factory())
+          },
+        },
+      }
+      const cleanup = module.default.setup(ctx)
+      expect(slots).toHaveLength(1)
+      expect(slots[0]?.append).toBe("session.panel")
+      expect(typeof slots[0]?.render).toBe("function")
+      expect(layers).toHaveLength(1)
+      expect(layers[0]?.commands?.[0]?.slash).toEqual({ name: "prompt-log" })
+      cleanup?.()
     })
   })
 }
