@@ -91,10 +91,7 @@ export type Write = (record: LogRecord) => void
 
 export type WrittenRecord = {
   readonly at: string
-  readonly offset: number
-  readonly bytes: number
   readonly rotated: boolean
-  readonly record: LogRecord
 }
 
 export type WriteError = {
@@ -179,14 +176,13 @@ export function createWriter(
         }
       }
 
-      const offset = rotated ? 0 : current
       appendFileSync(file, line, { mode: 0o600 })
 
       if (options.observe !== undefined) {
         try {
-          options.observe({ at, offset, bytes: size, rotated, record })
+          options.observe({ at, rotated })
         } catch {
-          // A viewer index must never break a model request.
+          // A viewer notification must never break a model request.
         }
       }
     } catch (error) {

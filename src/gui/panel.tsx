@@ -2,9 +2,9 @@
 import { For, Show, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js"
 import { createLatest, usePanel, usePlugin, type MountedSession } from "@opencode/plugin/gui"
 import type { LogSummary } from "../log/types"
-import type { ListResponse } from "../rpc"
+import { CONTRACT_VERSION, type ListResponse } from "../rpc"
 import { promptLogApi } from "../rpc-client"
-import { entryLine, entryTitle, formatBytes, sectionsFor } from "../view-model"
+import { displayText, entryLine, entryTitle, formatBytes, sectionsFor } from "../view-model"
 
 type Props = {
   readonly session: MountedSession
@@ -72,7 +72,7 @@ export function LogPanel(props: Props) {
   const api = () => promptLogApi(props.session.server.client, { directory: props.session.directory })
 
   function notify(title: string, description: string, variant: "default" | "success" | "error" = "default"): void {
-    ctx.toast.show({ title, description, variant })
+    ctx.toast.show({ title, description: displayText(description, 800), variant })
   }
 
   function resetRows(): void {
@@ -130,6 +130,12 @@ export function LogPanel(props: Props) {
   createEffect(() => {
     const latest = list.latest
     if (latest === undefined) return
+    if (!latest.indexing && latest.records === 0 && latest.entries.length === 0) {
+      setRows([])
+      setHasMore(false)
+      setSelected(undefined)
+      return
+    }
     setRows((current) => mergeRows(current, latest.entries))
     setHasMore(latest.hasMore)
   })
@@ -225,11 +231,14 @@ export function LogPanel(props: Props) {
     setLoadingMore(true)
     try {
       const result: ListResponse = await api().list({ ...listInput(), before: last.offset }, controller.signal)
+      let loaded = 0
       setRows((current) => {
         const known = new Set(current.map((entry) => entry.offset))
-        return [...current, ...result.entries.filter((entry) => !known.has(entry.offset))].slice(0, 200)
+        const next = [...current, ...result.entries.filter((entry) => !known.has(entry.offset))]
+        loaded = next.length
+        return next.slice(0, 200)
       })
-      setHasMore(result.hasMore)
+      setHasMore(result.hasMore && loaded < 200)
     } catch (cause) {
       if (!(cause !== null && typeof cause === "object" && "name" in cause && (cause as { name?: string }).name === "AbortError")) {
         notify("Prompt log", errorMessage(cause), "error")
@@ -324,18 +333,21 @@ export function LogPanel(props: Props) {
     const current = status.latest
     if (current === undefined) return []
     const list: string[] = []
+    if (current.version !== CONTRACT_VERSION) {
+      list.push(`the server plugin speaks contract ${current.version}; this viewer expects ${CONTRACT_VERSION}`)
+    }
     for (const warning of current.file.warnings) list.push(warningLabel(warning))
     if (current.file.exists === false) list.push("the log file does not exist yet")
     if (current.index.error !== null) list.push(`index: ${current.index.error}`)
     if (current.settings.maintenance === false) list.push("maintenance is disabled in the configuration")
     if (current.lastWriteError !== null) list.push(`last write failed: ${current.lastWriteError.message}`)
-    return [...new Set(list)]
+    return [...new Set(list)].map((warning) => displayText(warning, 800))
   })
 
   const subtitle = createMemo(() => {
     const current = status.latest
     if (current === undefined) return "waiting for the prompt logger rpc…"
-    return `${current.file.path} · ${formatBytes(current.file.bytes)} · ${current.index.entries} records${
+    return `${displayText(current.file.path, 500)} · ${formatBytes(current.file.bytes)} · ${current.index.entries} records${
       current.index.capped ? " (capped)" : ""
     }`
   })
@@ -416,8 +428,8 @@ export function LogPanel(props: Props) {
             </Show>
             <div data-slot="pl-body">
               <Show when={list.error !== undefined}>
-                <div data-slot="pl-error" title={errorMessage(list.error)}>
-                  {errorMessage(list.error)}
+                <div data-slot="pl-error" title={displayText(errorMessage(list.error), 800)}>
+                  {displayText(errorMessage(list.error), 800)}
                 </div>
               </Show>
               <Show when={rows().length === 0 && list.loading}>
@@ -488,7 +500,7 @@ export function LogPanel(props: Props) {
             <div data-slot="pl-loading">Loading the record…</div>
           </Show>
           <Show when={detail.error !== undefined}>
-            <div data-slot="pl-error">{errorMessage(detail.error)}</div>
+            <div data-slot="pl-error">{displayText(errorMessage(detail.error), 800)}</div>
           </Show>
           <Show when={detail.latest?.stale === true}>
             <div data-slot="pl-warning">The log changed under the viewer. Refresh the list and open the record again.</div>

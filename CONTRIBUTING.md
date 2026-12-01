@@ -41,7 +41,10 @@ PRs that are too large to review efficiently will be asked to be split.
    ```
 5. **Make your changes** and validate before pushing:
    ```bash
-   bun run typecheck && bun test
+   bun run typecheck
+   bun run build       # the TUI and desktop bundle tests need dist/
+   bun test
+   bun run check:package
    ```
 6. **Push and open a PR** against the `main` branch, filling in the PR template completely.
 

@@ -336,6 +336,7 @@ export async function searchLog(file: string, input: SearchInput, signal?: Abort
   const path = sourcePath(file, source)
   const status = fileStatus(path)
   if (!status.exists) throw new LogError("not_found", "log file not found")
+  if (!status.regular) throw new LogError("io", "not a regular file")
 
   const query = boundedString(input.query, MAX_SEARCH_QUERY)
   if (query === undefined) throw new LogError("bad_request", "query must not be empty")

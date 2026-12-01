@@ -44,6 +44,11 @@ describe("sanitizeTerminal", () => {
     expect(text).toContain("[truncated]")
   })
 
+  test("never cuts a surrogate pair at the limit", () => {
+    const text = sanitizeTerminal("😀😀", 3)
+    expect(text).toBe("😀\n… [truncated]")
+  })
+
   test("never leaves a partial escape sequence", () => {
     expect(sanitizeTerminal("a\x1b[31")).toBe("a")
     expect(sanitizeTerminal("a\x1b]0;title")).toBe("a")

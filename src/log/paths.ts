@@ -54,7 +54,7 @@ export function resolveLogFile(
   env: Record<string, string | undefined> = process.env,
   platform: string = process.platform,
 ): string {
-  if (configured === undefined || configured === "") return defaultFile(env, platform)
+  if (configured === undefined || configured === "") return resolve(defaultFile(env, platform))
   const expanded = expandHome(configured)
   return isAbsolute(expanded) ? resolve(expanded) : resolve(base ?? process.cwd(), expanded)
 }

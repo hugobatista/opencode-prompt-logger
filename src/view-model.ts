@@ -43,6 +43,11 @@ export function modelLabel(model: ModelRef | null): string {
   return model.variant === undefined ? base : `${base}/${model.variant}`
 }
 
+/** Display-only text from an untrusted field. */
+export function displayText(value: string | null | undefined, limit = 500): string {
+  return sanitizeTerminal(value ?? "", limit)
+}
+
 function shortSession(sessionID: string | null): string {
   if (sessionID === null) return "—"
   return sessionID.length <= 12 ? sessionID : sessionID.slice(0, 12)
@@ -50,20 +55,26 @@ function shortSession(sessionID: string | null): string {
 
 export function entryLine(entry: LogSummary): string {
   const type = entry.type === null ? "?" : entry.kind === null ? entry.type : `${entry.type}/${entry.kind}`
-  return [
-    formatTime(entry.at),
-    type.padEnd(18),
-    shortSession(entry.sessionID).padEnd(12),
-    (entry.agent ?? "—").padEnd(9),
-    modelLabel(entry.model).padEnd(26),
-    formatBytes(entry.bytes),
-  ].join("  ")
+  return sanitizeTerminal(
+    [
+      formatTime(entry.at),
+      type.padEnd(18),
+      shortSession(entry.sessionID).padEnd(12),
+      (entry.agent ?? "—").padEnd(9),
+      modelLabel(entry.model).padEnd(26),
+      formatBytes(entry.bytes),
+    ].join("  "),
+    400,
+  )
 }
 
 export function entryTitle(entry: LogSummary): string {
-  return `${formatTime(entry.at)} · ${entry.type ?? "unknown"}${entry.kind === null ? "" : `/${entry.kind}`} · ${
-    entry.sessionID ?? "no session"
-  } · ${formatBytes(entry.bytes)}`
+  return sanitizeTerminal(
+    `${formatTime(entry.at)} · ${entry.type ?? "unknown"}${entry.kind === null ? "" : `/${entry.kind}`} · ${
+      entry.sessionID ?? "no session"
+    } · ${formatBytes(entry.bytes)}`,
+    500,
+  )
 }
 
 function asObject(value: unknown): Record<string, unknown> | null {
@@ -117,7 +128,7 @@ export function sectionsFor(record: unknown, limit = PREVIEW_LIMIT): Section[] {
   }
   if (typeof object.url === "string") meta.push(`url: ${object.url}`)
 
-  const sections: Section[] = [{ title: "Metadata", text: meta.join("\n") || "—" }]
+  const sections: Section[] = [{ title: "Metadata", text: sanitizeTerminal(meta.join("\n") || "—", limit) }]
 
   if (object.type === "assembled") {
     const system = textOf(object.system)
@@ -130,14 +141,14 @@ export function sectionsFor(record: unknown, limit = PREVIEW_LIMIT): Section[] {
         .filter((role): role is string => typeof role === "string")
       const summary = [`messages: ${object.messages.length}`, ...roles.slice(0, 40).map((role, index) => `${index + 1}. ${role}`)]
       if (object.messages.length > 40) summary.push(`… ${object.messages.length - 40} more`)
-      sections.push({ title: "Messages", text: summary.join("\n") })
+      sections.push({ title: "Messages", text: sanitizeTerminal(summary.join("\n"), limit) })
       const raw = section("Messages (raw preview)", object.messages, limit)
       if (raw !== null) sections.push(raw)
     }
 
     if (Array.isArray(object.tools)) {
       const tools = object.tools.filter((tool): tool is string => typeof tool === "string")
-      sections.push({ title: `Tools (${tools.length})`, text: tools.join(", ") || "none" })
+      sections.push({ title: `Tools (${tools.length})`, text: sanitizeTerminal(tools.join(", ") || "none", limit) })
     }
   } else if (object.type === "http") {
     const body = object.body

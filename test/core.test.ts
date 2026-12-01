@@ -295,6 +295,40 @@ describe("createWriter", () => {
     expect(readRecords(file)).toHaveLength(1)
   })
 
+  test("notifies the viewer after a successful append", () => {
+    const file = join(ROOT, "observe.ndjson")
+    const seen: Array<{ at: string; rotated: boolean }> = []
+    const write = createWriter(file, 1, {
+      observe: (written) => seen.push(written),
+    })
+
+    write({ type: "assembled", n: 1 })
+    write({ type: "assembled", n: 2 })
+
+    expect(seen).toHaveLength(2)
+    expect(seen[0]?.rotated).toBe(false)
+    expect(seen[1]?.rotated).toBe(true)
+    expect(new Date(seen[0]?.at ?? "").toISOString()).toBe(seen[0]?.at ?? "")
+  })
+
+  test("reports a swallowed write failure to the viewer", () => {
+    const directory = join(ROOT, "observe-error")
+    mkdirSync(directory, { recursive: true })
+    const errors: Array<{ message: string }> = []
+    const spy = spyOn(console, "error").mockImplementation(() => {})
+
+    try {
+      const write = createWriter(directory, DEFAULT_ROTATE_BYTES, {
+        onError: (error) => errors.push(error),
+      })
+      write({ type: "assembled" })
+      expect(errors).toHaveLength(1)
+      expect(errors[0]?.message.length).toBeGreaterThan(0)
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
   test("keeps one growing file when rotation is off", () => {
     const file = join(ROOT, "no-rotate.ndjson")
     const write = createWriter(file, 0)

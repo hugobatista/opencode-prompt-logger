@@ -6,6 +6,9 @@ on:
     paths:
       - '**.ts'
       - '**.tsx'
+      - 'package.json'
+      - 'bun.lock'
+      - 'tsconfig*.json'
   pull_request:
     branches: [master, main]
   workflow_dispatch:

@@ -238,7 +238,6 @@ const fileSettingSchema = {
 const errorSchema = {
   type: "object",
   properties: { message: { type: "string" } },
-  required: ["message"],
   additionalProperties: false,
 } as const
 

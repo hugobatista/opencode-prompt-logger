@@ -93,4 +93,24 @@ describe("sectionsFor", () => {
     expect(sectionsFor({ type: "other", value: 1 }).some((section) => section.title.startsWith("Record"))).toBe(true)
     expect(sectionsFor("plain").at(0)?.text).toBe("plain")
   })
+
+  test("sanitizes untrusted metadata before display", () => {
+    const dirty: LogSummary = {
+      ...entry,
+      sessionID: "ses_\x1b[31mred",
+      agent: "plan\u202e",
+    }
+    expect(entryLine(dirty)).not.toContain("\x1b")
+    expect(entryLine(dirty)).not.toContain("\u202e")
+    expect(entryTitle(dirty)).not.toContain("\x1b")
+
+    const sections = sectionsFor({
+      type: "assembled",
+      sessionID: "ses_\x1b[2Jclear",
+      system: [],
+      messages: [],
+      tools: [],
+    })
+    expect(sections[0]?.text).not.toContain("\x1b")
+  })
 })

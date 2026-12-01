@@ -18,7 +18,7 @@ if (!existsSync(dist) && existsSync(previous)) renameSync(previous, dist)
 rmSync(staging, { recursive: true, force: true })
 
 const result = await Bun.build({
-  entrypoints: ["src/index.ts", "src/rpc.ts", "src/tui.tsx"],
+  entrypoints: ["src/index.ts", "src/rpc.ts", "src/rpc-client.ts", "src/tui.tsx"],
   outdir: staging,
   target: "bun",
   format: "esm",
@@ -87,4 +87,4 @@ try {
 }
 rmSync(previous, { recursive: true, force: true })
 
-console.log("built dist/index.js + dist/rpc.js + dist/tui.js + dist/gui-experimental.cjs + declarations")
+console.log("built dist/index.js + dist/rpc.js + dist/rpc-client.js + dist/tui.js + dist/gui-experimental.cjs + declarations")

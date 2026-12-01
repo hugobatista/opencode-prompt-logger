@@ -1,7 +1,7 @@
 {
   "name": "opencode-prompt-logger",
-  "version": "0.1.0",
-  "description": "OpenCode plugin: logs the assembled system prompt and the raw model request body of every model request to an NDJSON file.",
+  "version": "0.2.0",
+  "description": "OpenCode plugin: logs the assembled system prompt and the raw model request body, with a TUI and desktop viewer, runtime settings and confirmed log maintenance.",
   "type": "module",
   "license": "MIT",
   "author": {
@@ -22,7 +22,12 @@
     "prompt",
     "logging",
     "ndjson",
-    "debugging"
+    "debugging",
+    "tui",
+    "desktop",
+    "gui",
+    "rpc",
+    "viewer"
   ],
   "engines": {
     "opencode": ">=2.4.3"
@@ -41,10 +46,20 @@
       "import": "./dist/index.js",
       "default": "./dist/index.js"
     },
+    "./server": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
     "./rpc": {
       "types": "./dist/rpc.d.ts",
       "import": "./dist/rpc.js",
       "default": "./dist/rpc.js"
+    },
+    "./rpc-client": {
+      "types": "./dist/rpc-client.d.ts",
+      "import": "./dist/rpc-client.js",
+      "default": "./dist/rpc-client.js"
     },
     "./tui": {
       "types": "./dist/tui.d.ts",
@@ -60,6 +75,7 @@
     "build:gui": "vite build",
     "dev:gui": "vite build --watch",
     "bench": "bun run scripts/bench.ts",
+    "demo": "bun run scripts/demo.ts",
     "check:package": "bun run scripts/check-package.ts",
     "prepublishOnly": "bun run typecheck && bun run build && bun test && bun run check:package"
   },

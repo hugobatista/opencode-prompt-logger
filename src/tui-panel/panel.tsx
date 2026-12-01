@@ -4,9 +4,9 @@ import type { Context, PanelInput } from "@opencode/plugin/tui/context"
 import { For, Show, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js"
 import type { LogSummary } from "../log/types"
 import { promptLogApi } from "../rpc-client"
-import type { ListResponse, StatusResponse } from "../rpc"
+import { CONTRACT_VERSION, type ListResponse, type StatusResponse } from "../rpc"
 import type { SettingsOverrides } from "../settings"
-import { DETAIL_PAGE, entryLine, entryTitle, formatBytes, sectionsFor } from "../view-model"
+import { DETAIL_PAGE, displayText, entryLine, entryTitle, formatBytes, sectionsFor } from "../view-model"
 
 type Scroller = { scrollChildIntoView?: ((id: string) => void) | undefined }
 type Detail = { readonly entry: LogSummary; readonly sections: readonly { title: string; text: string }[] }
@@ -67,7 +67,7 @@ export function LogPanel(props: { readonly ctx: Context; readonly panel: PanelIn
   }
 
   function toast(message: string, variant: "info" | "success" | "warning" | "error" = "info"): void {
-    props.ctx.ui.toast.show({ message, variant })
+    props.ctx.ui.toast.show({ message: displayText(message, 600), variant })
   }
 
   function listInput(before?: number) {
@@ -116,6 +116,12 @@ export function LogPanel(props: { readonly ctx: Context; readonly panel: PanelIn
         const next = [...entries(), ...result.entries.filter((entry) => !known.has(entry.offset))]
         setEntries(next.slice(0, 200))
         setHasMore(result.hasMore && next.length < 200)
+      } else if (!result.indexing && result.records === 0 && result.entries.length === 0) {
+        // The log was truncated or rotated by another process: do not keep
+        // showing offsets that no longer exist.
+        setEntries([])
+        setHasMore(false)
+        setCursor(0)
       } else {
         const current = entries()
         const currentNewest = current[0]?.offset ?? -1
@@ -132,7 +138,15 @@ export function LogPanel(props: { readonly ctx: Context; readonly panel: PanelIn
         if (result.hasMore) setHasMore(true)
         setCursor((value) => Math.min(value, Math.max(0, merged.length - 1)))
       }
-      if (result.indexing) schedulePoll(400)
+      if (result.indexing) {
+        // Do not wait for the two-second live poll while the first page is
+        // still being indexed.
+        if (pollTimer !== undefined) {
+          clearTimeout(pollTimer)
+          pollTimer = undefined
+        }
+        schedulePoll(400)
+      }
     } catch (cause) {
       if (generation === listGeneration && !isAbort(cause)) setError(errorMessage(cause))
     } finally {
@@ -344,12 +358,22 @@ export function LogPanel(props: { readonly ctx: Context; readonly panel: PanelIn
       toast("the prompt logger status is not available yet", "warning")
       return
     }
+    const origin = (value: { origin: "config" | "override" }): string => value.origin
     const choice = await props.ctx.ui.dialog.select<string>({
       title: "Prompt logger settings",
       options: [
-        { title: `Logging: ${current.settings.enabled.value ? "on" : "off"}`, value: "enabled" },
-        { title: `HTTP bodies: ${current.settings.http.value ? "on" : "off"}`, value: "http" },
-        { title: `Rotation: ${rotateLabel(current.settings.rotateBytes.value)}`, value: "rotate" },
+        {
+          title: `Logging: ${current.settings.enabled.value ? "on" : "off"} (${origin(current.settings.enabled)})`,
+          value: "enabled",
+        },
+        {
+          title: `HTTP bodies: ${current.settings.http.value ? "on" : "off"} (${origin(current.settings.http)})`,
+          value: "http",
+        },
+        {
+          title: `Rotation: ${rotateLabel(current.settings.rotateBytes.value)} (${origin(current.settings.rotateBytes)})`,
+          value: "rotate",
+        },
         { title: "Reset to the configuration file", value: "reset" },
       ],
     })
@@ -435,13 +459,16 @@ export function LogPanel(props: { readonly ctx: Context; readonly panel: PanelIn
             settings.http.value ? "on" : "off"
           } · rotate ${rotateLabel(settings.rotateBytes.value)}`,
     ]
-    return lines
+    return lines.map((line) => displayText(line, 800))
   })
 
   const warningLines = createMemo(() => {
     const current = status()
     if (current === undefined) return []
     const warnings: string[] = []
+    if (current.version !== CONTRACT_VERSION) {
+      warnings.push(`the server plugin speaks contract ${current.version}; this viewer expects ${CONTRACT_VERSION}`)
+    }
     for (const warning of current.file.warnings) warnings.push(warningLabel(warning))
     if (current.file.exists === false) warnings.push("the log file does not exist yet")
     if (current.index.error !== null) warnings.push(`index: ${current.index.error}`)
@@ -449,7 +476,7 @@ export function LogPanel(props: { readonly ctx: Context; readonly panel: PanelIn
     if (current.lastWriteError !== null) {
       warnings.push(`last write failed at ${current.lastWriteError.at}: ${current.lastWriteError.message}`)
     }
-    return [...new Set(warnings)]
+    return [...new Set(warnings)].map((warning) => displayText(warning, 800))
   })
 
   const listFooter = createMemo(() =>
@@ -618,7 +645,7 @@ export function LogPanel(props: { readonly ctx: Context; readonly panel: PanelIn
               <text fg={color("muted")}>loading…</text>
             </Show>
             <Show when={error() !== undefined}>
-              <text fg={color("warning")}>error: {error()}</text>
+              <text fg={color("warning")}>error: {displayText(error(), 800)}</text>
             </Show>
             <text fg={color("muted")}>{""}</text>
             <text fg={color("muted")}>{listFooter()}</text>

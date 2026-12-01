@@ -1,8 +1,4 @@
-import type { LogRecord, ModelRef, SummaryFields } from "./types"
-
-function stringOrNull(value: unknown): string | null {
-  return typeof value === "string" ? value : null
-}
+import type { ModelRef } from "./types"
 
 /** Keep only the small, stable fields of a model reference. */
 export function modelRef(value: unknown): ModelRef | null {
@@ -15,19 +11,4 @@ export function modelRef(value: unknown): ModelRef | null {
   return Object.keys(model).length === 0 ? null : model
 }
 
-/**
- * The list entry for a record the writer just serialised. It copies strings
- * and a tiny model reference; it never retains the prompt, the messages or the
- * HTTP body, and it never re-serialises the record.
- */
-export function summarizeRecord(record: LogRecord, at: string): SummaryFields {
-  return {
-    at,
-    type: stringOrNull(record.type),
-    kind: stringOrNull(record.kind),
-    sessionID: stringOrNull(record.sessionID),
-    agent: stringOrNull(record.agent),
-    model: modelRef(record.model),
-    url: stringOrNull(record.url),
-  }
-}
+

@@ -61,6 +61,10 @@ export function sanitizeTerminal(input: string, limit = 64_000): string {
     // Keep surrogate pairs together: a lone half would render as a
     // replacement character and corrupt emoji.
     if (code >= 0xd800 && code <= 0xdbff && i + 1 < input.length) {
+      if (length + 2 > limit) {
+        truncated = true
+        break
+      }
       append(input.slice(i, i + 2))
       i += 2
       continue

@@ -9,16 +9,7 @@ import {
 } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import {
-  armIndex,
-  clearIndexes,
-  ensureIndex,
-  entriesFor,
-  indexInfo,
-  invalidateIndex,
-  noteWrite,
-} from "../src/log/scan"
-import { parseHead } from "../src/log/head"
+import { armIndex, clearIndexes, ensureIndex, entriesFor, indexInfo, invalidateIndex } from "../src/log/scan"
 
 const ROOT = mkdtempSync(join(tmpdir(), "prompt-logger-scan-"))
 
@@ -171,23 +162,6 @@ describe("log index", () => {
     await waitForIndex(file)
 
     expect(entriesFor(file).map((entry) => entry.sessionID)).toEqual(["ses_2"])
-  })
-
-  test("accepts a writer line only at the indexed end", async () => {
-    const file = join(ROOT, "writer.ndjson")
-    writeFileSync(file, "")
-    armIndex(file)
-    await waitForIndex(file)
-
-    const text = line({ at: "2026-12-01T10:00:00.000Z", type: "assembled", sessionID: "ses_1" })
-    writeFileSync(file, text)
-    noteWrite(file, { offset: 0, bytes: bytesOf(text), ...parseHead(text) }, false)
-    expect(entriesFor(file)).toHaveLength(1)
-    expect(entriesFor(file)[0]?.sessionID).toBe("ses_1")
-
-    // A line that does not start at the indexed end is left to the scanner.
-    noteWrite(file, { offset: 999, bytes: 10, ...parseHead(text) }, false)
-    expect(entriesFor(file)).toHaveLength(1)
   })
 
   test("invalidating a file clears its entries", async () => {

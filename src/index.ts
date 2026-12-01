@@ -15,8 +15,7 @@ import {
 import { EVENT_COALESCE_MS } from "./log/limits"
 import { rotateLog, truncateLog } from "./log/maintain"
 import { LogError, clearReadCache, fileStatus, listLog, readLog, searchLog } from "./log/read"
-import { invalidateIndex, indexInfo, isArmed, noteWrite } from "./log/scan"
-import { summarizeRecord } from "./log/summary"
+import { invalidateIndex, indexInfo, isArmed } from "./log/scan"
 import type { LogSource } from "./log/types"
 import {
   CONTRACT_VERSION,
@@ -146,11 +145,12 @@ export default Plugin.define({
       observe: (written) => {
         lastWriteAt = written.at
         lastWriteError = null
-        // Until a viewer opens, the hot path does not even build a summary.
+        // Until a viewer opens, the hot path does not even schedule an event.
         if (!isArmed(file)) return
-        const summary = summarizeRecord(written.record, written.at)
-        noteWrite(file, { ...summary, offset: written.offset, bytes: written.bytes }, written.rotated)
         if (written.rotated) {
+          // The new file is indexed from disk by the next viewer refresh; its
+          // offsets are never inferred from a concurrent writer's stat.
+          invalidateIndex(file)
           invalidateIndex(backup)
           clearReadCache()
           notify("rotate")

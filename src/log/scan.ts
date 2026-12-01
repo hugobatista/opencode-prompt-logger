@@ -241,30 +241,6 @@ async function alignToLine(handle: FileHandle, start: number, size: number): Pro
   return size
 }
 
-/**
- * Add a line the writer just appended. It is trusted only when the index is
- * warm and the line starts exactly at the indexed end: a second writer can
- * append between our stat and our write, in which case the next scan picks the
- * line up from disk.
- */
-export function noteWrite(file: string, entry: LogSummary, rotated: boolean): void {
-  const cache = caches.get(file)
-  if (rotated) {
-    if (cache !== undefined) reset(cache)
-    return
-  }
-  if (cache === undefined || !cache.armed || cache.state !== "warm") return
-  if (entry.offset !== cache.scannedTo) return
-
-  cache.entries.push(entry)
-  cache.scannedTo += entry.bytes
-  cache.size = cache.scannedTo
-  if (cache.entries.length > MAX_INDEX_ENTRIES + 1024) {
-    cache.entries.splice(0, cache.entries.length - MAX_INDEX_ENTRIES)
-    cache.capped = true
-  }
-}
-
 export function indexInfo(file: string): IndexInfo {
   const cache = caches.get(file)
   if (cache === undefined) {

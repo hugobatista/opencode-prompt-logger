@@ -67,10 +67,20 @@ if (existsSync(bundlePath)) {
       const items = contributions.map((entry) =>
         typeof entry.item === "function" ? (entry.item as () => Record<string, unknown>)() : (entry.item as Record<string, unknown>),
       )
-      expect(items.some((item) => item.region === "side")).toBe(true)
+      const panel = items.find((item) => item.region === "side") as
+        | { list: (input: { open: string[] }) => unknown[] }
+        | undefined
+      expect(panel).toBeDefined()
+      expect(panel?.list({ open: ["log"] })).toHaveLength(1)
+      expect(panel?.list({ open: [] })).toHaveLength(0)
+
       expect(items.some((item) => item.menu === "session.panel")).toBe(true)
       expect(items.some((item) => item.slash !== undefined && (item.slash as { name?: string }).name === "prompt-log")).toBe(true)
-      expect(items.some((item) => item.id === "prompt-logger")).toBe(true)
+      const settings = items.find((item) => item.id === "prompt-logger") as
+        | { entries?: readonly unknown[] }
+        | undefined
+      expect(settings).toBeDefined()
+      expect((settings?.entries ?? []).length).toBeGreaterThan(0)
       expect(typeof contributions[0]?.item).toBe("string")
     })
   })

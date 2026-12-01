@@ -1,9 +1,10 @@
 /** @jsxImportSource solid-js */
 import { Show, createMemo, createSignal } from "solid-js"
 import { createLatest, usePlugin } from "@opencode/plugin/gui"
+import { CONTRACT_VERSION } from "../rpc"
 import type { SettingsOverrides } from "../settings"
 import { promptLogApi } from "../rpc-client"
-import { formatBytes } from "../view-model"
+import { displayText, formatBytes } from "../view-model"
 
 type Props = {
   readonly target?: string | undefined
@@ -54,7 +55,7 @@ export function LogSettings(props: Props) {
   const status = createLatest(source, (value, signal) => promptLogApi(value.client).status(signal))
 
   function notify(title: string, description: string, variant: "default" | "success" | "error" = "default"): void {
-    ctx.toast.show({ title, description, variant })
+    ctx.toast.show({ title, description: displayText(description, 800), variant })
   }
 
   function refresh(): void {
@@ -186,11 +187,14 @@ export function LogSettings(props: Props) {
     const current = status.latest
     if (current === undefined) return []
     const list: string[] = []
+    if (current.version !== CONTRACT_VERSION) {
+      list.push(`the server plugin speaks contract ${current.version}; this viewer expects ${CONTRACT_VERSION}`)
+    }
     for (const warning of current.file.warnings) list.push(warningLabel(warning))
     if (current.file.exists === false) list.push("the log file does not exist yet")
     if (current.index.error !== null) list.push(`index: ${current.index.error}`)
     if (current.lastWriteError !== null) list.push(`last write failed: ${current.lastWriteError.message}`)
-    return [...new Set(list)]
+    return [...new Set(list)].map((warning) => displayText(warning, 800))
   })
 
   const maintenance = () => status.latest?.settings.maintenance !== false
@@ -207,8 +211,8 @@ export function LogSettings(props: Props) {
       }
     >
       <Show when={status.error !== undefined}>
-        <div data-slot="pl-error" title={errorMessage(status.error)}>
-          {errorMessage(status.error)}
+        <div data-slot="pl-error" title={displayText(errorMessage(status.error), 800)}>
+          {displayText(errorMessage(status.error), 800)}
         </div>
       </Show>
 
@@ -216,7 +220,9 @@ export function LogSettings(props: Props) {
         <ctx.ui.SettingsRow
           id="enabled"
           title="Log model requests"
-          description="Registers the model-request hooks. Turning this off keeps the viewer available."
+          description={`Registers the model-request hooks. Turning this off keeps the viewer available. Origin: ${
+            current()?.settings.enabled.origin ?? "…"
+          }.`}
         >
           <ctx.ui.Switch
             label="Log model requests"
@@ -229,7 +235,9 @@ export function LogSettings(props: Props) {
         <ctx.ui.SettingsRow
           id="http"
           title="Log HTTP bodies"
-          description="Adds the raw provider request body. It roughly doubles the volume."
+          description={`Adds the raw provider request body. It roughly doubles the volume. Origin: ${
+            current()?.settings.http.origin ?? "…"
+          }.`}
         >
           <ctx.ui.Switch
             label="Log HTTP bodies"
@@ -242,7 +250,9 @@ export function LogSettings(props: Props) {
         <ctx.ui.SettingsRow
           id="rotate"
           title="Rotation point"
-          description="The current file becomes <file>.1; only one backup is kept."
+          description={`The current file becomes <file>.1; only one backup is kept. Origin: ${
+            current()?.settings.rotateBytes.origin ?? "…"
+          }.`}
         >
           <ctx.ui.Select
             label="Rotation point"
@@ -268,7 +278,7 @@ export function LogSettings(props: Props) {
         <ctx.ui.SettingsRow
           id="path"
           title="Path"
-          description={<span data-slot="pl-path">{current()?.file.path ?? "loading…"}</span>}
+          description={<span data-slot="pl-path">{current() === undefined ? "loading…" : displayText(current()!.file.path, 500)}</span>}
         >
           <div data-slot="pl-row-actions">
             <ctx.ui.Button size="small" variant="ghost" onClick={() => void copyPath()}>

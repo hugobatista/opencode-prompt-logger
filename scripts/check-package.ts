@@ -42,6 +42,8 @@ for (const file of [
   "dist/index.d.ts",
   "dist/rpc.js",
   "dist/rpc.d.ts",
+  "dist/rpc-client.js",
+  "dist/rpc-client.d.ts",
   "dist/tui.js",
   "dist/tui.d.ts",
   "dist/gui-experimental.cjs",

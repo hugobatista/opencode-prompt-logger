@@ -7,11 +7,14 @@
 
 OpenCode plugin. Appends what is actually sent to the model — the fully
 assembled system prompt and the raw provider request body — to an NDJSON file,
-one line per model request. Nothing is rewritten; the plugin only observes.
+one line per model request. A terminal panel and an OpenCode Desktop panel read
+it back, with session filters, a structured record view, runtime settings and
+confirmed truncate/rotate actions. Nothing is rewritten; the plugin only
+observes the request path.
 
-> **Requires OpenCode V2.** OpenCode V2 changed the plugin API; V1 plugin
-> implementations do not run in V2. This plugin is built against
-> `@opencode/plugin` V2 only.
+> **Requires OpenCode V2.4.3 or newer.** The viewer uses the plugin RPC and the
+> TUI/desktop plugin APIs added in 2.4. The desktop part is experimental in the
+> OpenCode SDK; the terminal panel is the stable surface.
 
 ## Motivation
 
@@ -28,7 +31,9 @@ show what the model actually received:
 
 Both matter when you are debugging a prompt, estimating context size, or
 diffing two runs that behaved differently. This plugin records both, per model
-request, in a file you can search with `jq`.
+request, in a file you can search with `jq` — and exposes the same records in a
+terminal panel and in OpenCode Desktop, so you do not have to leave the session
+to inspect the request that produced it.
 
 ## What it does
 
@@ -51,10 +56,84 @@ request, in a file you can search with `jq`.
   option.
 - Rotates at `rotateBytes` (256 MiB by default), keeping the previous copy as
   `<file>.1`, so a forgotten log cannot fill the disk unbounded.
+- Serves a bounded **viewer RPC** to the TUI and desktop parts, and to any
+  other client: status, paged summaries, one record at a time, a bounded
+  content search, and confirmed maintenance. The RPC stays registered when
+  logging is disabled, so an existing log can still be inspected and logging
+  turned back on.
+- Builds the index **lazily, only when a viewer first asks**. The write path
+  never parses or summarises a record: while a viewer is open, new bytes are
+  scanned from the file on the viewer's next refresh, and a write only schedules
+  a coalesced change notification.
 - Is **enabled by default** after installation, and can be turned off with the
-  `enabled` option without uninstalling.
-- Swallows write and rotation failures: they are reported on stderr and never
-  break a model request.
+  `enabled` option or from the viewer settings without uninstalling. Disabled
+  means **no writes**: hooks stay registered and return immediately, the RPC
+  stays available, and no directory or file is created.
+- Sanitizes every record before it is rendered: ANSI, OSC, control and bidi
+  characters are stripped, and the viewer never interprets log content as
+  markup.
+- Swallows write and rotation failures: they are reported on stderr, shown as
+  a warning in the viewer, and never break a model request.
+
+## Viewer
+
+The package ships three parts from one installation: the server plugin, a TUI
+panel (`./tui`) and an experimental desktop GUI (`./gui-experimental`). Both
+clients read the same server RPC, so they work against a local or a remote
+server and never open the log file themselves.
+
+### TUI
+
+Open a session and run **`/prompt-log`** (or **Prompt log** in the command
+palette). The panel opens full screen and lists the newest records for that
+session.
+
+| Key            | Action                                                       |
+| -------------- | ------------------------------------------------------------ |
+| `j` / `k`      | Move the cursor                                              |
+| `g` / `G`      | First / last entry                                           |
+| `Enter`        | Open the selected record                                     |
+| `n`            | Load older entries (at most 200 are kept in memory)          |
+| `s`            | Switch between the current log and the `<file>.1` backup     |
+| `a`            | Switch between this session and all sessions                 |
+| `t`            | Cycle all / assembled / HTTP records                         |
+| `f`            | Filter metadata (session, agent, model, type, kind, URL)     |
+| `l`            | Toggle live updates                                          |
+| `r`            | Rotate the log now (confirmed)                               |
+| `x`            | Truncate the current log (confirmed)                         |
+| `b`            | Delete the rotated backup (confirmed)                        |
+| `c`            | Runtime settings and reset to the config                     |
+| `R`            | Refresh                                                      |
+| `?`            | Help                                                         |
+| `Esc`          | Back from a record, or close the panel                       |
+
+The record view is plain, sanitized text: metadata, the assembled system
+prompt, a message summary and role list, the tool names, the raw HTTP body
+pretty-printed when it is JSON, and a capped raw preview. A record is read only
+when it is opened, so the list stays cheap even on a large log.
+
+### OpenCode Desktop
+
+The same data is available in a **Prompt log** side tab and a **Prompt logger**
+settings page. Install the package in `opencode.json(c)`; the desktop app reads
+its GUI from that server. The side tab is session-scoped by default and has the
+same scope/source/type/filter controls, a live toggle, a record view with
+**Copy JSON** and **Reveal file**, and the confirmed truncate/rotate actions.
+The settings page holds the effective configuration, runtime overrides, file
+path and permissions warnings, index status and the maintenance actions.
+
+Add `opencode-prompt-logger` to `cli.json` only if the terminal runs against a
+remote server that cannot load the package's TUI part. The desktop GUI API is
+experimental in OpenCode; the package pins the SDK version it is built against.
+
+### What the list shows
+
+The list carries metadata only: time, record type and kind, session, agent,
+model, and size. Prompt and body content is never part of the list response.
+The viewer follows the log with a coalesced server event and a cheap status
+poll while it is visible; a hidden panel does no polling. The server also
+exposes a bounded content search (`search` on the RPC) for clients that need
+it; the built-in panels filter metadata and open one record at a time.
 
 ## Sensitive data
 
@@ -86,6 +165,13 @@ Do not leave it running as everyday logging:
   UI reports a warning when it detects one.
 - **Sharing** — never paste the file, a line, or a record into an issue, a
   chat, or a support ticket without redacting it first.
+- **Terminal content** — the viewer strips ANSI, OSC, control and bidi
+  characters before rendering, so a prompt or a tool output cannot rewrite the
+  terminal. The raw file keeps the original bytes; **Copy JSON** copies the
+  raw record.
+- **The viewer RPC** is served by the OpenCode server and uses the same access
+  as the rest of its API. Any client with server access can read the log. Set
+  `"maintenance": false` to keep the viewer read-only on a shared server.
 
 Enable it while you investigate, disable it when you are done, and delete the
 file afterwards.
@@ -161,7 +247,11 @@ Get-Item "$LOG*"
 
 ### Truncate
 
-Safe to run while OpenCode is up: the plugin only appends.
+The viewer exposes the same actions with a confirmation: **Truncate** empties
+the current file, **Delete backup** removes `<file>.1`, **Truncate all** does
+both, and **Rotate now** moves the current file to `<file>.1`. The shell
+commands below remain safe to run while OpenCode is up: the plugin only
+appends.
 
 ```sh
 # empty the current log and keep the file
@@ -181,17 +271,49 @@ Both files are recreated on the next model request.
 
 ### Keep it small
 
-- Set `"enabled": false` when the investigation is over. Cheapest fix, and
-  nothing else is written.
+- Turn logging off from the viewer settings (`c` in the TUI, **Prompt logger**
+  in Desktop) or set `"enabled": false` when the investigation is over.
+  Cheapest fix, and nothing else is written.
 - Set `"http": false` to drop the duplicate payload: roughly half the volume.
 - Point `file` at a volume with room, not at a small or memory-backed one.
+- The viewer index lives in memory only while a panel is open. It stores a few
+  hundred bytes per record and is capped, so it does not grow with the prompt
+  size.
+
+## Performance
+
+The viewer is designed to add nothing to the model request path:
+
+- Until a viewer first asks for entries, the writer does exactly what it did
+  before: one `stat`, one append, no summary, no index, no event.
+- Once a viewer is open, a write only schedules a coalesced change
+  notification. The new bytes are scanned from the file on the viewer's next
+  refresh; the write path never parses or summarises a record.
+- The index is built lazily from the file in 1 MB chunks. Each line is parsed
+  only up to its first four kilobytes; a 10 MB record costs the same as a small
+  one.
+- `status` is a `stat`, not a scan. The first `list` returns partial results
+  while the index fills, and the viewer polls until it is ready.
+- A warm `list` reads **no bytes** from the log. A record is read only when it
+  is opened, capped at 2 MB; a content search has a 2 s / 128 MB budget.
+- The index is capped at 50,000 entries, the detail cache at 8 MB, and the UI
+  keeps at most 200 rows. Lists are 50 rows per page.
+- A hidden panel does no polling. While visible, status and the first page are
+  refreshed at most once every two seconds, and the server coalesces its change
+  event to one per second.
+
+`bun run bench --budget` checks the scan, warm list, read and search ceilings
+against a synthetic log. `bun run bench --size 128` runs the same checks on a
+larger file.
 
 ## Requirements
 
-- **OpenCode V2.** The V2 release changed the plugin API; V1 plugin
-  implementations do not run in V2.
+- **OpenCode V2.4.3 or newer.** The viewer uses the RPC and TUI plugin APIs
+  added in 2.4. V1 plugin implementations do not run in V2.
 - **Windows, macOS, and Linux.** The default log path follows the state
   directory of your OS; nothing in the plugin is POSIX-specific.
+- **OpenCode Desktop** is optional; its GUI plugin API is experimental. The TUI
+  panel works without it.
 - Nothing else at runtime. [Bun](https://bun.sh) is needed to develop the
   plugin, not to use it. `jq` is only needed for the analysis examples.
 
@@ -214,10 +336,13 @@ Or add the package to `opencode.json(c)` (project or
 With no options the plugin is **enabled**, writes to the per-user state
 directory of your OS (see the default paths in
 [Configuration](#configuration)), logs the HTTP body of every request, and
-rotates at 256 MiB.
+rotates at 256 MiB. The same package provides the TUI panel and the Desktop GUI;
+the TUI part loads automatically beside the server plugin, and Desktop reads its
+GUI from the background server that loads `opencode.json(c)`.
 
-> This is a **server** plugin. Configure it in `opencode.json(c)`. Terminal-only
-> plugins belong in `cli.json`.
+> This is a **server** plugin. Configure it in `opencode.json(c)`. If the TUI
+> connects to a remote server, add `opencode-prompt-logger` to `cli.json` too so
+> the terminal has the TUI part locally.
 
 ## Configuration
 
@@ -240,10 +365,11 @@ rotates at 256 MiB.
 
 | Option        | Type             | Default               | Description                                                                                                                                    |
 | ------------- | ---------------- | --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| `enabled`     | boolean          | `true`                | `false` keeps the plugin installed but idle: no hooks, no file.                                                                                 |
+| `enabled`     | boolean          | `true`                | `false` means no writes and no file. The viewer RPC stays active, so an existing log can still be inspected and logging turned back on.          |
 | `file`        | string           | OS state directory    | NDJSON destination. The file is created `0600` on POSIX; a relative path is resolved against the project directory.                              |
 | `http`        | boolean          | `true`                | Log the raw provider body. `false` keeps only the `assembled` records.                                                                          |
 | `rotateBytes` | number or false  | `268435456` (256 MiB) | Rotation point: the file is renamed to `<file>.1` and a fresh one starts, so the disk is bounded at roughly twice this value. `false` never rotates. |
+| `maintenance` | boolean          | `true`                | Allow the viewer to truncate or rotate the log. `false` makes those actions read-only; `enabled` and `http` can still be changed.                 |
 
 Default paths when `file` is not set:
 
@@ -259,6 +385,22 @@ Default paths when `file` is not set:
 > private directory without chmodding the shared `opencode` tree. Set `file`
 > to the old path to keep using an existing log.
 
+### Runtime overrides
+
+The viewer can change `enabled`, `http` and `rotateBytes` without a restart.
+Those choices are stored in the plugin's server-side storage, not written back
+to `opencode.json(c)`, and they take precedence:
+
+```text
+viewer override  >  opencode.json(c) option  >  built-in default
+```
+
+The settings page and the TUI settings dialog always show the effective value
+and its origin, and **Reset to configuration** removes every override. `file`
+and `maintenance` are intentionally not overridable: moving the log or opening
+the destructive actions at runtime is a configuration decision, not a UI
+toggle.
+
 ## Enabling, disabling and uninstalling
 
 ### Enable
@@ -273,7 +415,9 @@ Both ways below need a config reload: `opencode service restart`, or wait for
 the config watcher to reload it.
 
 **1. The `enabled` option (recommended).** The plugin stays installed and
-loaded but idle: it registers no hooks, creates no file, and writes nothing.
+loaded: its hooks return immediately, it creates no file, and it writes
+nothing. The viewer RPC remains available; the settings page can turn logging
+back on through a runtime override without editing the config.
 
 ```jsonc
 {
@@ -348,6 +492,30 @@ format.
 | `model`     | `{ providerID, id, variant? }`                               |
 | `url`       | Request URL                                                  |
 | `body`      | Raw body as text; `unreadable: …` if the clone could not be read |
+
+## RPC
+
+The package exports its contract as `opencode-prompt-logger/rpc`, so another
+plugin or a script can read the log through the OpenCode client without
+opening the file:
+
+```ts
+import type { OpenCodeClient } from "@opencode/client"
+import { promptLogApi } from "opencode-prompt-logger/rpc-client"
+
+function inspect(client: OpenCodeClient) {
+  const api = promptLogApi(client, { directory: "/path/to/project" })
+  return api.list({ limit: 20 })
+}
+```
+
+The definition is `PromptLogger`; the generated client returns schema-typed
+`unknown`, so `promptLogApi` is the one place that casts and clamps. The
+methods are `status`, `list`, `read`, `search`, `truncate`, `rotate`,
+`updateSettings` and `resetSettings`, plus the coalesced `changed` event.
+Limits live in `src/log/limits.ts` and apply on both sides: 50/200 rows,
+2 MB per record, 2 s / 128 MB per search. `truncate` and `rotate` require
+`confirm: true`; `maintenance: false` returns `forbidden`.
 
 ## Analysing the log with jq
 
@@ -545,34 +713,58 @@ After configuring, restart OpenCode and check:
    output directory is created; `opencode plugin list` still lists the plugin.
 6. With a small `"rotateBytes"`, a `<file>.1` copy appears once the rotation
    point is passed, and the current file starts again at one record.
+7. In the TUI, `/prompt-log` opens the panel, lists the records and opens one;
+   `Esc` closes it. The settings dialog (`c`) changes a runtime option and
+   **Reset to configuration** restores the config value.
+8. In Desktop, the **Prompt log** side tab lists the same session and the
+   **Prompt logger** settings page shows the path, size, index and warnings.
+   If the desktop GUI API is not available in your app version, the TUI panel
+   and the NDJSON file are unaffected.
+9. On POSIX, `stat -c '%a %n' "$LOG" "$(dirname "$LOG")"` reports `600` and
+   `700` for the default location.
 
 ## Development
 
 ```sh
 bun install
-bun run typecheck   # tsc --noEmit, strict
-bun test            # unit (options, records, writer, rotation) + functional (mocked plugin context)
-bun run build       # dist/index.js + dist/index.d.ts (npm entrypoint)
+bun run typecheck   # server, TUI and GUI type checks
+bun test            # unit, integration, performance invariants and bundle tests
+bun run build       # dist server/TUI bundles, declarations and the GUI CJS
+bun run check:package
+bun run bench       # performance harness; add --budget to enforce ceilings
+bun run demo        # generate a synthetic log for manual QA
 ```
 
-- `src/core.ts` — pure logic: option resolution (`enabled`, `file`,
-  `defaultFile()`, `http`, `rotateBytes`), record building, and the append-only
-  NDJSON writer that reads the current size before each write and rotates to
-  `<file>.1`. No OpenCode imports, and no
-  POSIX-only assumptions: `defaultFile()` takes `env` and `platform` so every
-  OS is unit-tested from any machine.
-- `src/index.ts` — the plugin (`id: "prompt-logger"`), a
-  `Plugin.define({ id, setup })` from `@opencode/plugin`. It returns early when
-  disabled, otherwise registers the four model-request hooks plus
-  `http.request` and delegates to `core`.
-- `scripts/build.ts` — bundles `src/index.ts` to `dist/index.js` with
-  `@opencode/plugin` external, then emits declarations by running
-  `node_modules/typescript/lib/tsc.js` with the current runtime. Calling the
-  entry file directly avoids the `.cmd` shim that `tsc` resolves to on Windows
-  and that `spawn` cannot execute.
+- `src/core.ts` — options, record building, and the append-only NDJSON writer.
+  It reads the current size before each write, rotates to `<file>.1`, creates
+  the file `0600` and the plugin directory `0700`, and reports a write error
+  without ever breaking a model request.
+- `src/log/` — the reader: path hardening, the incremental head parser, the
+  lazy in-memory index, bounded `list`/`read`/`search`, the maintenance
+  operations, and the terminal sanitizer. Every limit is shared with the RPC
+  and the clients through `limits.ts`.
+- `src/rpc.ts` / `src/rpc-client.ts` — the JSON Schema contract and the typed
+  client wrapper used by both viewers.
+- `src/settings.ts` — runtime overrides, precedence and validation.
+- `src/index.ts` — the server plugin: hooks always registered and gated by the
+  effective settings, the writer, the viewer RPC and the coalesced change event.
+- `src/tui.tsx` / `src/tui-panel/` — the TUI entry, session panel, keymap and
+  record view.
+- `src/gui.tsx` / `src/gui/` — the desktop panel, settings page and styles.
+- `src/view-model.ts` — formatting and record sections shared by both viewers.
+- `scripts/build.ts` — Bun builds the server, TUI and RPC entries into
+  `.dist-build`, TypeScript emits the declarations, Vite writes the single
+  `gui-experimental.cjs`, and the complete tree is swapped into `dist` in one
+  rename. A failed build leaves the previous `dist` intact, and a `.dist-old`
+  from an interrupted swap is restored on the next run.
+- `scripts/check-package.ts` — every export resolves, the GUI bundle has no
+  dynamic imports, no Node/Bun builtins, and only requires modules the app
+  provides.
+- `test/gui-bundle.test.ts` — evaluates the published CJS with the app's shared
+  module map. `test/tui-bundle.test.ts` imports the published TUI entry and
+  runs its setup against a minimal context.
 
-To run the plugin straight from a checkout, point `plugins` at the source
-instead of the npm package:
+To run the server and TUI straight from a checkout, point `plugins` at `src`:
 
 ```jsonc
 {
@@ -585,13 +777,30 @@ instead of the npm package:
 }
 ```
 
+The desktop GUI needs the built CJS. Run `bun run build` and point the package
+at the repository root instead (it has a `name` and `exports`, so OpenCode
+resolves `dist/index.js`, `dist/tui.js` and `dist/gui-experimental.cjs`):
+
+```jsonc
+{
+  "plugins": [
+    {
+      "package": "/absolute/path/opencode-prompt-logger",
+      "options": { "file": "/home/me/.local/state/opencode/prompt-logger/prompts.ndjson" }
+    }
+  ]
+}
+```
+
 ## Pre-release checklist
 
 ```sh
 bun install
 bun run typecheck
-bun test
 bun run build
+bun test
+bun run check:package
+bun run bench --budget --size 30
 npm pack --dry-run
 ```
 
