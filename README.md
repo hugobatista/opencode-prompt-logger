@@ -723,15 +723,20 @@ After configuring, restart OpenCode and check:
    output directory is created; `opencode plugin list` still lists the plugin.
 6. With a small `"rotateBytes"`, a `<file>.1` copy appears once the rotation
    point is passed, and the current file starts again at one record.
-7. In the TUI, `/prompt-log` opens the panel, lists the records and opens one;
-   `Esc` closes it. The settings dialog (`c`) changes a runtime option and
+7. From TUI **Home**, open the command palette and run **Prompt logger
+   settings**: the global page opens with the settings dialog, so logging can
+   be enabled before a session exists. `Esc` returns Home.
+8. In a session, `/prompt-log` opens the panel, lists the records and opens
+   one; `Esc` closes it. The settings dialog (`c`) changes a runtime option and
    **Reset to configuration** restores the config value.
-8. In Desktop, the **Prompt log** side tab lists the same session and the
-   **Prompt logger** settings page shows the path, size, index and warnings.
+9. In Desktop, the session-header **Prompt log** button, the **Prompt log**
+   side tab, the **+** menu and the palette command all open the panel; the
+   **Prompt logger** settings page shows the path, size, index, warnings and
+   maintenance. The palette commands work on Home without a session.
    If the desktop GUI API is not available in your app version, the TUI panel
    and the NDJSON file are unaffected.
-9. On POSIX, `stat -c '%a %n' "$LOG" "$(dirname "$LOG")"` reports `600` and
-   `700` for the default location.
+10. On POSIX, `stat -c '%a %n' "$LOG" "$(dirname "$LOG")"` reports `600` and
+    `700` for the default location.
 
 ## Development
 
