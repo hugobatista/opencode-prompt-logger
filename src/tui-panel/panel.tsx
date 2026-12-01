@@ -1,0 +1,656 @@
+/** @jsxImportSource @opentui/solid */
+import { TextAttributes, type RGBA } from "@opentui/core"
+import type { Context, PanelInput } from "@opencode/plugin/tui/context"
+import { For, Show, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js"
+import type { LogSummary } from "../log/types"
+import { promptLogApi } from "../rpc-client"
+import type { ListResponse, StatusResponse } from "../rpc"
+import type { SettingsOverrides } from "../settings"
+import { DETAIL_PAGE, entryLine, entryTitle, formatBytes, sectionsFor } from "../view-model"
+
+type Scroller = { scrollChildIntoView?: ((id: string) => void) | undefined }
+type Detail = { readonly entry: LogSummary; readonly sections: readonly { title: string; text: string }[] }
+type ListMode = "reset" | "refresh" | "more"
+type Source = "current" | "backup"
+type Scope = "session" | "all"
+type TypeFilter = "all" | "assembled" | "http"
+
+const ROTATE_PRESETS: readonly { title: string; value: number | false }[] = [
+  { title: "64 MB", value: 64 * 1024 * 1024 },
+  { title: "256 MB", value: 256 * 1024 * 1024 },
+  { title: "1 GB", value: 1024 * 1024 * 1024 },
+  { title: "Never rotate", value: false },
+]
+
+/**
+ * The prompt log session panel. It owns the keyboard while open: the list is
+ * navigated with j/k, Enter opens one record, and every metadata change is
+ * fetched through the bounded RPC, never from the file directly.
+ */
+export function LogPanel(props: { readonly ctx: Context; readonly panel: PanelInput }) {
+  const [status, setStatus] = createSignal<StatusResponse>()
+  const [entries, setEntries] = createSignal<readonly LogSummary[]>([])
+  const [cursor, setCursor] = createSignal(0)
+  const [source, setSource] = createSignal<Source>("current")
+  const [scope, setScope] = createSignal<Scope>("session")
+  const [type, setType] = createSignal<TypeFilter>("all")
+  const [filter, setFilter] = createSignal("")
+  const [live, setLive] = createSignal(true)
+  const [loading, setLoading] = createSignal(false)
+  const [indexing, setIndexing] = createSignal(false)
+  const [hasMore, setHasMore] = createSignal(false)
+  const [error, setError] = createSignal<string>()
+  const [help, setHelp] = createSignal(false)
+  const [detail, setDetail] = createSignal<Detail>()
+  const [detailLoading, setDetailLoading] = createSignal(false)
+  const [detailOffset, setDetailOffset] = createSignal(0)
+
+  const api = () => promptLogApi(props.ctx.client, props.ctx.location)
+  let scroller: Scroller | undefined
+  let listAbort: AbortController | undefined
+  let detailAbort: AbortController | undefined
+  let listGeneration = 0
+  let statusGeneration = 0
+  let pollTimer: ReturnType<typeof setTimeout> | undefined
+  let debounceTimer: ReturnType<typeof setTimeout> | undefined
+  let unsubscribe: (() => void) | undefined
+  let disposed = false
+
+  function errorMessage(cause: unknown): string {
+    if (cause instanceof Error) return cause.message
+    if (cause !== null && typeof cause === "object" && "message" in cause) return String((cause as { message: unknown }).message)
+    return "the prompt logger rpc is unavailable"
+  }
+
+  function isAbort(cause: unknown): boolean {
+    return cause !== null && typeof cause === "object" && "name" in cause && (cause as { name?: string }).name === "AbortError"
+  }
+
+  function toast(message: string, variant: "info" | "success" | "warning" | "error" = "info"): void {
+    props.ctx.ui.toast.show({ message, variant })
+  }
+
+  function listInput(before?: number) {
+    return {
+      source: source(),
+      ...(scope() === "session" ? { sessionID: props.panel.sessionID } : {}),
+      ...(type() === "all" ? {} : { type: type() }),
+      ...(filter().trim() === "" ? {} : { query: filter().trim() }),
+      limit: 50,
+      ...(before === undefined ? {} : { before }),
+    }
+  }
+
+  async function refreshStatus(): Promise<void> {
+    const generation = ++statusGeneration
+    try {
+      const next = await api().status()
+      if (generation === statusGeneration) {
+        setStatus(next)
+        setError(undefined)
+      }
+    } catch (cause) {
+      if (generation === statusGeneration && !isAbort(cause)) setError(errorMessage(cause))
+    }
+  }
+
+  async function refreshList(mode: ListMode = "refresh"): Promise<void> {
+    const generation = ++listGeneration
+    listAbort?.abort()
+    const controller = new AbortController()
+    listAbort = controller
+    setLoading(true)
+    try {
+      const before = mode === "more" ? entries().at(-1)?.offset : undefined
+      const result: ListResponse = await api().list(listInput(before), controller.signal)
+      if (generation !== listGeneration) return
+      setIndexing(result.indexing)
+      setError(result.error ?? undefined)
+
+      if (mode === "reset") {
+        setEntries(result.entries)
+        setHasMore(result.hasMore)
+        setCursor(0)
+      } else if (mode === "more") {
+        const known = new Set(entries().map((entry) => entry.offset))
+        const next = [...entries(), ...result.entries.filter((entry) => !known.has(entry.offset))]
+        setEntries(next.slice(0, 200))
+        setHasMore(result.hasMore && next.length < 200)
+      } else {
+        const current = entries()
+        const currentNewest = current[0]?.offset ?? -1
+        const nextNewest = result.entries[0]?.offset ?? -1
+        const known = new Set(current.map((entry) => entry.offset))
+        const fresh = result.entries.filter((entry) => !known.has(entry.offset))
+        // A newer index that starts behind the current one belongs to a
+        // rotated or truncated file: replace instead of merging stale rows.
+        const merged =
+          nextNewest !== -1 && currentNewest !== -1 && nextNewest < currentNewest
+            ? [...result.entries]
+            : [...fresh, ...current].slice(0, 200)
+        setEntries(merged)
+        if (result.hasMore) setHasMore(true)
+        setCursor((value) => Math.min(value, Math.max(0, merged.length - 1)))
+      }
+      if (result.indexing) schedulePoll(400)
+    } catch (cause) {
+      if (generation === listGeneration && !isAbort(cause)) setError(errorMessage(cause))
+    } finally {
+      if (generation === listGeneration) setLoading(false)
+    }
+  }
+
+  function schedulePoll(delay = 2000): void {
+    if (disposed || pollTimer !== undefined) return
+    pollTimer = setTimeout(() => {
+      pollTimer = undefined
+      if (disposed) return
+      void (async () => {
+        await refreshStatus()
+        await refreshList("refresh")
+        if (!disposed && (live() || indexing())) schedulePoll(indexing() ? 400 : 2000)
+      })()
+    }, delay)
+    ;(pollTimer as { unref?: () => void }).unref?.()
+  }
+
+  function subscribe(): void {
+    try {
+      unsubscribe = api().onChanged((event) => {
+        const current = status()
+        if (current !== undefined && event.file !== current.file.path) return
+        if (event.reason === "rotate" || event.reason === "truncate") {
+          setEntries([])
+          setCursor(0)
+          setDetail(undefined)
+          setDetailOffset(0)
+          void refreshStatus()
+          void refreshList("reset")
+          return
+        }
+        if (!live()) return
+        if (debounceTimer !== undefined) return
+        debounceTimer = setTimeout(() => {
+          debounceTimer = undefined
+          void refreshStatus()
+          void refreshList("refresh")
+        }, 250)
+        ;(debounceTimer as { unref?: () => void }).unref?.()
+      })
+    } catch {
+      // The event stream is optional; the poll below is the fallback.
+    }
+  }
+
+  function move(delta: number): void {
+    const length = entries().length
+    if (length === 0) return
+    const next = Math.max(0, Math.min(length - 1, cursor() + delta))
+    setCursor(next)
+    queueMicrotask(() => scroller?.scrollChildIntoView?.(`row-${next}`))
+  }
+
+  function moveEdge(toEnd: boolean): void {
+    const length = entries().length
+    if (length === 0) return
+    const next = toEnd ? length - 1 : 0
+    setCursor(next)
+    queueMicrotask(() => scroller?.scrollChildIntoView?.(`row-${next}`))
+  }
+
+  async function loadMore(): Promise<void> {
+    if (!hasMore() || loading()) return
+    await refreshList("more")
+  }
+
+  async function openDetail(): Promise<void> {
+    const entry = entries()[cursor()]
+    if (entry === undefined) return
+    detailAbort?.abort()
+    const controller = new AbortController()
+    detailAbort = controller
+    setDetailLoading(true)
+    try {
+      const result = await api().read({ source: source(), offset: entry.offset, bytes: entry.bytes }, controller.signal)
+      if (result.stale) {
+        toast("the log changed under the viewer; refreshing", "warning")
+        setDetail(undefined)
+        await refreshList("reset")
+        return
+      }
+      const sections =
+        result.record === null
+          ? [
+              {
+                title: result.truncated ? "Record (truncated)" : "Record",
+                text:
+                  result.raw ??
+                  (result.parseError ? "the line is not valid JSON" : "the record could not be read"),
+              },
+            ]
+          : sectionsFor(result.record)
+      setDetail({ entry, sections })
+      setDetailOffset(0)
+    } catch (cause) {
+      if (!isAbort(cause)) setError(errorMessage(cause))
+    } finally {
+      setDetailLoading(false)
+    }
+  }
+
+  function closeDetail(): void {
+    setDetail(undefined)
+    setDetailOffset(0)
+  }
+
+  const detailLines = createMemo(() => {
+    const current = detail()
+    if (current === undefined) return []
+    const lines: string[] = []
+    for (const section of current.sections) {
+      lines.push(`== ${section.title} ==`)
+      lines.push(...section.text.split("\n"))
+      lines.push("")
+    }
+    return lines
+  })
+
+  const detailPage = createMemo(() => detailLines().slice(detailOffset(), detailOffset() + DETAIL_PAGE))
+
+  function scrollDetail(delta: number): void {
+    const total = detailLines().length
+    setDetailOffset((value) => Math.max(0, Math.min(Math.max(0, total - 1), value + delta)))
+  }
+
+  function rotateLabel(value: number): string {
+    return value === 0 ? "off" : formatBytes(value)
+  }
+
+  function warningLabel(warning: string): string {
+    switch (warning) {
+      case "file-permissions":
+        return "the log is readable by other users"
+      case "directory-permissions":
+        return "the log directory is writable by others"
+      case "symlink":
+        return "the log path is a symlink"
+      case "not-regular":
+        return "the log path is not a regular file"
+      default:
+        return warning
+    }
+  }
+
+  async function truncate(target: "current" | "backup" | "all"): Promise<void> {
+    if (status()?.settings.maintenance === false) {
+      toast("maintenance is disabled in the configuration", "warning")
+      return
+    }
+    const what = target === "current" ? "the current log" : target === "backup" ? "the rotated backup" : "the current log and its backup"
+    const confirmed = await props.ctx.ui.dialog.confirm({
+      title: "Delete the prompt log?",
+      message: `This removes ${what}. The action cannot be undone.`,
+      label: { confirm: "Delete", cancel: "Cancel" },
+    })
+    if (confirmed !== true) return
+    try {
+      const result = await api().truncate(target)
+      toast(`removed ${formatBytes(result.bytesFreed)}`, "success")
+      setDetail(undefined)
+      setDetailOffset(0)
+      await refreshStatus()
+      await refreshList("reset")
+    } catch (cause) {
+      toast(errorMessage(cause), "warning")
+    }
+  }
+
+  async function rotate(): Promise<void> {
+    if (status()?.settings.maintenance === false) {
+      toast("maintenance is disabled in the configuration", "warning")
+      return
+    }
+    const confirmed = await props.ctx.ui.dialog.confirm({
+      title: "Rotate the prompt log now?",
+      message: "The current log becomes <file>.1 and the previous backup is replaced.",
+      label: { confirm: "Rotate", cancel: "Cancel" },
+    })
+    if (confirmed !== true) return
+    try {
+      const result = await api().rotate()
+      toast(result.rotated ? `rotated ${formatBytes(result.bytes)}` : "there is no log to rotate", "success")
+      setDetail(undefined)
+      setDetailOffset(0)
+      await refreshStatus()
+      await refreshList("reset")
+    } catch (cause) {
+      toast(errorMessage(cause), "warning")
+    }
+  }
+
+  async function applySettings(input: SettingsOverrides): Promise<void> {
+    try {
+      await api().updateSettings(input)
+      toast("settings saved", "success")
+      await refreshStatus()
+    } catch (cause) {
+      toast(errorMessage(cause), "warning")
+    }
+  }
+
+  async function settingsDialog(): Promise<void> {
+    const current = status()
+    if (current === undefined) {
+      toast("the prompt logger status is not available yet", "warning")
+      return
+    }
+    const choice = await props.ctx.ui.dialog.select<string>({
+      title: "Prompt logger settings",
+      options: [
+        { title: `Logging: ${current.settings.enabled.value ? "on" : "off"}`, value: "enabled" },
+        { title: `HTTP bodies: ${current.settings.http.value ? "on" : "off"}`, value: "http" },
+        { title: `Rotation: ${rotateLabel(current.settings.rotateBytes.value)}`, value: "rotate" },
+        { title: "Reset to the configuration file", value: "reset" },
+      ],
+    })
+    if (choice === undefined) return
+
+    if (choice === "enabled") {
+      await applySettings({ enabled: !current.settings.enabled.value })
+      return
+    }
+    if (choice === "http") {
+      await applySettings({ http: !current.settings.http.value })
+      return
+    }
+    if (choice === "reset") {
+      try {
+        await api().resetSettings()
+        toast("settings reset to the configuration file", "success")
+        await refreshStatus()
+      } catch (cause) {
+        toast(errorMessage(cause), "warning")
+      }
+      return
+    }
+
+    const value = await props.ctx.ui.dialog.select<number | false>({
+      title: "Rotate the log at",
+      current: current.settings.rotateBytes.value === 0 ? false : current.settings.rotateBytes.value,
+      options: ROTATE_PRESETS.map((preset) => ({ title: preset.title, value: preset.value })),
+    })
+    if (value !== undefined) await applySettings({ rotateBytes: value })
+  }
+
+  async function filterDialog(): Promise<void> {
+    const value = await props.ctx.ui.dialog.prompt({
+      title: "Filter entries",
+      description: "Matches session, agent, model, type, kind and URL. It does not search prompt content.",
+      placeholder: "ses_, anthropic, context…",
+      value: filter(),
+    })
+    if (value !== undefined) setFilter(value.trim())
+  }
+
+  function toggleLive(): void {
+    const next = !live()
+    setLive(next)
+    if (next) schedulePoll(0)
+  }
+
+  function toggleSource(): void {
+    setSource(source() === "current" ? "backup" : "current")
+  }
+
+  function toggleScope(): void {
+    setScope(scope() === "session" ? "all" : "session")
+  }
+
+  function cycleType(): void {
+    setType(type() === "all" ? "assembled" : type() === "assembled" ? "http" : "all")
+  }
+
+  function refreshAll(): void {
+    void refreshStatus()
+    void refreshList("reset")
+  }
+
+  const headerLines = createMemo(() => {
+    const current = status()
+    const path = current === undefined ? "…" : props.ctx.ui.format.path(current.file.path)
+    const index = current?.index
+    const settings = current?.settings
+    const lines = [
+      `Prompt log · ${path}`,
+      current === undefined
+        ? "waiting for the prompt logger rpc…"
+        : `size ${formatBytes(current.file.bytes)} · backup ${formatBytes(current.backup.bytes)} · records ${index?.entries ?? 0}${
+            index?.state === "scanning" ? " (indexing…)" : ""
+          }${index?.capped === true ? " (capped)" : ""}`,
+      settings === undefined
+        ? `scope ${scope()} · source ${source()} · type ${type()} · live ${live() ? "on" : "off"}`
+        : `scope ${scope()} · source ${source()} · type ${type()} · live ${live() ? "on" : "off"}${
+            filter() === "" ? "" : ` · filter “${filter()}”`
+          } · logging ${settings.enabled.value ? "on" : "off"} (${settings.enabled.origin}) · http ${
+            settings.http.value ? "on" : "off"
+          } · rotate ${rotateLabel(settings.rotateBytes.value)}`,
+    ]
+    return lines
+  })
+
+  const warningLines = createMemo(() => {
+    const current = status()
+    if (current === undefined) return []
+    const warnings: string[] = []
+    for (const warning of current.file.warnings) warnings.push(warningLabel(warning))
+    if (current.file.exists === false) warnings.push("the log file does not exist yet")
+    if (current.index.error !== null) warnings.push(`index: ${current.index.error}`)
+    if (current.settings.maintenance === false) warnings.push("maintenance is disabled in the configuration")
+    if (current.lastWriteError !== null) {
+      warnings.push(`last write failed at ${current.lastWriteError.at}: ${current.lastWriteError.message}`)
+    }
+    return [...new Set(warnings)]
+  })
+
+  const listFooter = createMemo(() =>
+    help()
+      ? "j/k move · g/G first/last · enter open · n more · s source · a scope · t type · f filter · l live · r rotate · x truncate · b backup · R refresh · c settings · esc close"
+      : "j/k move · enter open · n more · ? help · esc close",
+  )
+
+  props.ctx.keymap.layer(() => {
+    const command = (id: string, title: string, bind: string, run: () => void | Promise<void>) => ({ id, title, bind, run })
+
+    if (detail() !== undefined) {
+      return {
+        commands: [
+          command("prompt-logger.detail.up", "Scroll up", "up", () => scrollDetail(-1)),
+          command("prompt-logger.detail.up.k", "Scroll up", "k", () => scrollDetail(-1)),
+          command("prompt-logger.detail.down", "Scroll down", "down", () => scrollDetail(1)),
+          command("prompt-logger.detail.down.j", "Scroll down", "j", () => scrollDetail(1)),
+          command("prompt-logger.detail.page.up", "Page up", "pageup", () => scrollDetail(-DETAIL_PAGE)),
+          command("prompt-logger.detail.page.down", "Page down", "pagedown", () => scrollDetail(DETAIL_PAGE)),
+          command("prompt-logger.detail.home", "First line", "home", () => {
+            setDetailOffset(0)
+          }),
+          command("prompt-logger.detail.end", "Last line", "end", () => {
+            setDetailOffset(Math.max(0, detailLines().length - DETAIL_PAGE))
+          }),
+          command("prompt-logger.detail.back", "Back to the list", "escape", closeDetail),
+          command("prompt-logger.detail.backspace", "Back to the list", "backspace", closeDetail),
+          command("prompt-logger.detail.close", "Close the panel", "q", () => props.panel.close()),
+        ],
+      }
+    }
+
+    return {
+      commands: [
+        command("prompt-logger.up", "Move up", "up", () => move(-1)),
+        command("prompt-logger.up.k", "Move up", "k", () => move(-1)),
+        command("prompt-logger.down", "Move down", "down", () => move(1)),
+        command("prompt-logger.down.j", "Move down", "j", () => move(1)),
+        command("prompt-logger.page.up", "Page up", "pageup", () => move(-10)),
+        command("prompt-logger.page.down", "Page down", "pagedown", () => move(10)),
+        command("prompt-logger.first", "First entry", "g", () => moveEdge(false)),
+        command("prompt-logger.last", "Last entry", "shift+g", () => moveEdge(true)),
+        command("prompt-logger.open", "Open the record", "return", () => void openDetail()),
+        command("prompt-logger.more", "Load older entries", "n", () => void loadMore()),
+        command("prompt-logger.source", "Toggle current/backup", "s", toggleSource),
+        command("prompt-logger.scope", "Toggle session/all sessions", "a", toggleScope),
+        command("prompt-logger.type", "Cycle record type", "t", cycleType),
+        command("prompt-logger.filter", "Filter entries", "f", () => void filterDialog()),
+        command("prompt-logger.live", "Toggle live updates", "l", toggleLive),
+        command("prompt-logger.refresh", "Refresh", "shift+r", refreshAll),
+        command("prompt-logger.rotate", "Rotate now", "r", () => void rotate()),
+        command("prompt-logger.truncate", "Truncate the current log", "x", () => void truncate("current")),
+        command("prompt-logger.truncate.all", "Truncate everything", "shift+x", () => void truncate("all")),
+        command("prompt-logger.backup", "Delete the backup", "b", () => void truncate("backup")),
+        command("prompt-logger.settings", "Settings", "c", () => void settingsDialog()),
+        command("prompt-logger.help", "Help", "?", () => {
+          setHelp((value) => !value)
+        }),
+        command("prompt-logger.close", "Close the panel", "escape", () => props.panel.close()),
+        command("prompt-logger.close.q", "Close the panel", "q", () => props.panel.close()),
+      ],
+    }
+  })
+
+  createEffect(
+    on(
+      [source, scope, type, filter],
+      () => {
+        setCursor(0)
+        setDetail(undefined)
+        setDetailOffset(0)
+        void refreshList("reset")
+      },
+      { defer: true },
+    ),
+  )
+
+  void refreshStatus()
+  void refreshList("reset")
+  subscribe()
+  schedulePoll(2000)
+
+  onCleanup(() => {
+    disposed = true
+    listAbort?.abort()
+    detailAbort?.abort()
+    if (pollTimer !== undefined) clearTimeout(pollTimer)
+    if (debounceTimer !== undefined) clearTimeout(debounceTimer)
+    unsubscribe?.()
+  })
+
+  const color = (tone: "base" | "muted" | "warning" | "accent"): RGBA => {
+    switch (tone) {
+      case "muted":
+        return props.ctx.theme.text.muted
+      case "warning":
+        return props.ctx.theme.text.feedback.warning.base
+      case "accent":
+        return props.ctx.theme.text.feedback.info.base
+      default:
+        return props.ctx.theme.text.base
+    }
+  }
+
+  return (
+    <box flexDirection="column" paddingLeft={1} paddingRight={1}>
+      <Show
+        when={detail() !== undefined}
+        fallback={
+          <scrollbox
+            flexGrow={1}
+            scrollY={true}
+            ref={(target: unknown) => {
+              scroller = target as Scroller
+              const focusable = target as { focusable?: boolean }
+              if (focusable !== null && typeof focusable === "object") focusable.focusable = false
+            }}
+            verticalScrollbarOptions={{ visible: true }}
+          >
+            <For each={headerLines()}>{(line) => <text fg={color("base")}>{line}</text>}</For>
+            <For each={warningLines()}>{(line) => <text fg={color("warning")}>warning: {line}</text>}</For>
+            <text fg={color("muted")}>{""}</text>
+            <Show when={help()}>
+              <For
+                each={[
+                  "j/k or arrows move the cursor; g/G jump to the ends.",
+                  "Enter opens the assembled prompt, the messages and the raw HTTP body.",
+                  "n loads older entries; the viewer keeps at most 200 in memory.",
+                  "s switches to the rotated backup; a shows all sessions; t cycles the record type.",
+                  "f filters metadata; it never searches prompt content.",
+                  "r rotates now, x truncates the current log, b deletes the backup, c opens settings.",
+                  "The log contains unredacted prompts. Treat a screenshot or a copy as sensitive data.",
+                ]}
+              >
+                {(line) => <text fg={color("muted")}>{line}</text>}
+              </For>
+              <text fg={color("muted")}>{""}</text>
+            </Show>
+            <For each={entries()}>
+              {(entry, index) => {
+                const selected = () => index() === cursor()
+                return (
+                  <text
+                    id={`row-${index()}`}
+                    fg={entry.type === "http" ? color("accent") : color("base")}
+                    bg={selected() ? props.ctx.theme.background.raised.high : undefined}
+                    attributes={selected() ? TextAttributes.BOLD : undefined}
+                  >
+                    {entryLine(entry)}
+                  </text>
+                )
+              }}
+            </For>
+            <Show when={entries().length === 0 && !indexing()}>
+              <text fg={color("muted")}>
+                {status()?.settings.enabled.value === false
+                  ? "logging is off; enable it from the settings (c)"
+                  : "no entries yet; the index will fill as the log is read"}
+              </text>
+            </Show>
+            <Show when={indexing()}>
+              <text fg={color("muted")}>indexing the log…</text>
+            </Show>
+            <Show when={loading()}>
+              <text fg={color("muted")}>loading…</text>
+            </Show>
+            <Show when={error() !== undefined}>
+              <text fg={color("warning")}>error: {error()}</text>
+            </Show>
+            <text fg={color("muted")}>{""}</text>
+            <text fg={color("muted")}>{listFooter()}</text>
+          </scrollbox>
+        }
+      >
+        <box flexDirection="column" flexGrow={1}>
+          <Show when={detail()}>
+            {(current) => (
+              <>
+                <text fg={color("base")} attributes={TextAttributes.BOLD}>
+                  {entryTitle(current().entry)}
+                </text>
+                <text fg={color("muted")}>
+                  section page {Math.floor(detailOffset() / DETAIL_PAGE) + 1} of{" "}
+                  {Math.max(1, Math.ceil(detailLines().length / DETAIL_PAGE))} · j/k scroll · esc back · q close
+                </text>
+                <text fg={color("muted")}>{""}</text>
+                <Show when={detailLoading()}>
+                  <text fg={color("muted")}>loading the record…</text>
+                </Show>
+                <For each={detailPage()}>{(line) => <text fg={color("base")}>{line}</text>}</For>
+                <text fg={color("muted")}>{""}</text>
+                <text fg={color("muted")}>
+                  {detailOffset() + 1}–{Math.min(detailOffset() + DETAIL_PAGE, detailLines().length)} of{" "}
+                  {detailLines().length} lines · the record is displayed as sanitized plain text
+                </text>
+              </>
+            )}
+          </Show>
+        </box>
+      </Show>
+    </box>
+  )
+}

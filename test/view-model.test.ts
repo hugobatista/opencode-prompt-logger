@@ -1,0 +1,96 @@
+import { describe, expect, test } from "bun:test"
+import {
+  entryLine,
+  entryTitle,
+  formatBytes,
+  formatTime,
+  modelLabel,
+  sectionsFor,
+} from "../src/view-model"
+import type { LogSummary } from "../src/log/types"
+
+const entry: LogSummary = {
+  offset: 0,
+  bytes: 2048,
+  at: "2026-12-01T10:03:04.000Z",
+  type: "assembled",
+  kind: "context",
+  sessionID: "ses_1234567890abcdef",
+  agent: "plan",
+  model: { providerID: "anthropic", id: "claude-sonnet-4-6", variant: "high" },
+  url: null,
+}
+
+describe("view-model formatting", () => {
+  test("formats bytes and times", () => {
+    expect(formatBytes(0)).toBe("0 B")
+    expect(formatBytes(1024)).toBe("1.0 KB")
+    expect(formatBytes(2 * 1024 * 1024)).toBe("2.0 MB")
+    expect(formatTime("2026-12-01T10:03:04.000Z")).toBe("10:03:04")
+    expect(formatTime(null)).toBe("—")
+    expect(formatTime("not a date")).toBe("not a date")
+  })
+
+  test("formats the model and the list line", () => {
+    expect(modelLabel(null)).toBe("—")
+    expect(modelLabel({ id: "gpt-5" })).toBe("gpt-5")
+    expect(modelLabel({ providerID: "openai", id: "gpt-5" })).toBe("openai/gpt-5")
+    expect(modelLabel(entry.model)).toBe("anthropic/claude-sonnet-4-6/high")
+    expect(entryLine(entry)).toContain("assembled/context")
+    expect(entryLine(entry)).toContain("ses_12345678")
+    expect(entryLine(entry)).toContain("2.0 KB")
+    expect(entryTitle(entry)).toContain("ses_1234567890abcdef")
+  })
+})
+
+describe("sectionsFor", () => {
+  test("builds the assembled sections without the full payload in the metadata", () => {
+    const sections = sectionsFor({
+      at: entry.at,
+      type: "assembled",
+      kind: "context",
+      sessionID: "ses_1",
+      agent: "plan",
+      model: { providerID: "anthropic", id: "claude" },
+      system: [{ type: "text", text: "\x1b[31mYou are an agent.\x1b[0m" }],
+      messages: [{ role: "user" }, { role: "assistant" }],
+      tools: ["read", "write"],
+    })
+
+    expect(sections[0]?.title).toBe("Metadata")
+    expect(sections[0]?.text).toContain("sessionID: ses_1")
+    expect(sections.find((section) => section.title.startsWith("System prompt"))?.text).toBe("You are an agent.")
+    expect(sections.find((section) => section.title === "Messages")?.text).toContain("messages: 2")
+    expect(sections.find((section) => section.title === "Tools (2)")?.text).toBe("read, write")
+  })
+
+  test("pretty-prints an HTTP body and sanitizes it", () => {
+    const sections = sectionsFor({
+      type: "http",
+      url: "https://api.example.com/v1/chat",
+      body: JSON.stringify({ messages: [{ role: "user", content: "\x1b[2Jhello" }] }),
+    })
+    const body = sections.find((section) => section.title === "Body")
+    expect(body?.text).toContain('"role": "user"')
+    expect(body?.text).toContain("hello")
+    expect(body?.text).not.toContain("\x1b")
+    expect(sections[0]?.text).toContain("url: https://api.example.com/v1/chat")
+  })
+
+  test("keeps a non-JSON body as text", () => {
+    const sections = sectionsFor({ type: "http", body: "not json" })
+    expect(sections.find((section) => section.title === "Body")?.text).toBe("not json")
+  })
+
+  test("caps a large section", () => {
+    const sections = sectionsFor({ type: "assembled", system: [{ type: "text", text: "x".repeat(1000) }] }, 100)
+    const system = sections.find((section) => section.title.startsWith("System prompt"))
+    expect(system?.text).toContain("[truncated]")
+    expect(system?.text.length).toBeLessThan(200)
+  })
+
+  test("handles an unknown record and a non-object", () => {
+    expect(sectionsFor({ type: "other", value: 1 }).some((section) => section.title.startsWith("Record"))).toBe(true)
+    expect(sectionsFor("plain").at(0)?.text).toBe("plain")
+  })
+})

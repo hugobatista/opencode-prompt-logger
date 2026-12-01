@@ -1,0 +1,162 @@
+import { sanitizeTerminal } from "./log/sanitize"
+import type { LogSummary, ModelRef } from "./log/types"
+
+/** Shared by the TUI panel and the desktop panel. */
+export const PANEL_NAME = "prompt-logger.log"
+
+/** Lines rendered in one detail page. */
+export const DETAIL_PAGE = 30
+
+/** Bytes of one section shown before the user asks for more. */
+export const PREVIEW_LIMIT = 16 * 1024
+
+export type Section = {
+  readonly title: string
+  readonly text: string
+}
+
+const encoder = new TextEncoder()
+
+function byteLength(text: string): number {
+  return encoder.encode(text).length
+}
+
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return "?"
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB`
+}
+
+export function formatTime(at: string | null): string {
+  if (at === null) return "—"
+  const date = new Date(at)
+  if (Number.isNaN(date.getTime())) return at.length > 19 ? at.slice(11, 19) : at
+  return date.toISOString().slice(11, 19)
+}
+
+export function modelLabel(model: ModelRef | null): string {
+  if (model === null) return "—"
+  const base = [model.providerID, model.id].filter((part) => part !== undefined && part !== "").join("/")
+  if (base === "") return "—"
+  return model.variant === undefined ? base : `${base}/${model.variant}`
+}
+
+function shortSession(sessionID: string | null): string {
+  if (sessionID === null) return "—"
+  return sessionID.length <= 12 ? sessionID : sessionID.slice(0, 12)
+}
+
+export function entryLine(entry: LogSummary): string {
+  const type = entry.type === null ? "?" : entry.kind === null ? entry.type : `${entry.type}/${entry.kind}`
+  return [
+    formatTime(entry.at),
+    type.padEnd(18),
+    shortSession(entry.sessionID).padEnd(12),
+    (entry.agent ?? "—").padEnd(9),
+    modelLabel(entry.model).padEnd(26),
+    formatBytes(entry.bytes),
+  ].join("  ")
+}
+
+export function entryTitle(entry: LogSummary): string {
+  return `${formatTime(entry.at)} · ${entry.type ?? "unknown"}${entry.kind === null ? "" : `/${entry.kind}`} · ${
+    entry.sessionID ?? "no session"
+  } · ${formatBytes(entry.bytes)}`
+}
+
+function asObject(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null
+}
+
+function textOf(value: unknown): string | null {
+  if (typeof value === "string") return value
+  if (Array.isArray(value)) {
+    const parts: string[] = []
+    for (const part of value) {
+      const record = asObject(part)
+      if (record !== null && typeof record.text === "string") parts.push(record.text)
+    }
+    return parts.length === 0 ? null : parts.join("\n\n")
+  }
+  return null
+}
+
+function section(title: string, value: unknown, limit: number): Section | null {
+  if (value === undefined || value === null) return null
+  const text = typeof value === "string" ? value : JSON.stringify(value, null, 2)
+  if (text === undefined) return null
+  return { title: `${title} (${formatBytes(byteLength(text))})`, text: sanitizeTerminal(text, limit) }
+}
+
+/**
+ * Structured sections for one record. The prompt and the body are shown as
+ * plain, sanitized text: a log line can contain ANSI escapes and control
+ * characters, and this is the only place both viewers render it.
+ */
+export function sectionsFor(record: unknown, limit = PREVIEW_LIMIT): Section[] {
+  const object = asObject(record)
+  if (object === null) {
+    return [{ title: "Record", text: sanitizeTerminal(String(record), limit) }]
+  }
+
+  const meta: string[] = []
+  for (const key of ["at", "type", "kind", "sessionID", "agent"] as const) {
+    if (typeof object[key] === "string") meta.push(`${key}: ${object[key] as string}`)
+  }
+  const model = asObject(object.model)
+  if (model !== null) {
+    meta.push(
+      `model: ${modelLabel({
+        providerID: typeof model.providerID === "string" ? model.providerID : undefined,
+        id: typeof model.id === "string" ? model.id : undefined,
+        variant: typeof model.variant === "string" ? model.variant : undefined,
+      })}`,
+    )
+  }
+  if (typeof object.url === "string") meta.push(`url: ${object.url}`)
+
+  const sections: Section[] = [{ title: "Metadata", text: meta.join("\n") || "—" }]
+
+  if (object.type === "assembled") {
+    const system = textOf(object.system)
+    const systemSection = section("System prompt", system, limit)
+    if (systemSection !== null) sections.push(systemSection)
+
+    if (Array.isArray(object.messages)) {
+      const roles = object.messages
+        .map((message) => asObject(message)?.role)
+        .filter((role): role is string => typeof role === "string")
+      const summary = [`messages: ${object.messages.length}`, ...roles.slice(0, 40).map((role, index) => `${index + 1}. ${role}`)]
+      if (object.messages.length > 40) summary.push(`… ${object.messages.length - 40} more`)
+      sections.push({ title: "Messages", text: summary.join("\n") })
+      const raw = section("Messages (raw preview)", object.messages, limit)
+      if (raw !== null) sections.push(raw)
+    }
+
+    if (Array.isArray(object.tools)) {
+      const tools = object.tools.filter((tool): tool is string => typeof tool === "string")
+      sections.push({ title: `Tools (${tools.length})`, text: tools.join(", ") || "none" })
+    }
+  } else if (object.type === "http") {
+    const body = object.body
+    if (typeof body === "string") {
+      let pretty: string = body
+      try {
+        pretty = JSON.stringify(JSON.parse(body), null, 2)
+      } catch {
+        // Not JSON: show the raw text, still capped and sanitized.
+      }
+      sections.push({ title: "Body", text: sanitizeTerminal(pretty, limit) })
+    } else {
+      const raw = section("Body", body, limit)
+      if (raw !== null) sections.push(raw)
+    }
+  } else {
+    const raw = section("Record", record, limit)
+    if (raw !== null) sections.push(raw)
+  }
+
+  return sections
+}

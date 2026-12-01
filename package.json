@@ -45,6 +45,11 @@
       "types": "./dist/rpc.d.ts",
       "import": "./dist/rpc.js",
       "default": "./dist/rpc.js"
+    },
+    "./tui": {
+      "types": "./dist/tui.d.ts",
+      "import": "./dist/tui.js",
+      "default": "./dist/tui.js"
     }
   },
   "scripts": {
@@ -56,12 +61,20 @@
     "prepublishOnly": "bun run typecheck && bun run build && bun test && bun run check:package"
   },
   "peerDependencies": {
-    "@opencode/plugin": ">=2.4.3"
+    "@opencode/plugin": ">=2.4.3",
+    "@opencode/theme": ">=2.4.3",
+    "@opentui/core": ">=0.9.0",
+    "@opentui/solid": ">=0.9.0",
+    "solid-js": ">=1.9.12"
   },
   "devDependencies": {
     "@opencode/plugin": "2.4.3",
+    "@opencode/theme": "2.4.3",
+    "@opentui/core": "0.9.9",
+    "@opentui/solid": "0.9.9",
     "@types/bun": "^1.4.1",
     "@types/node": "^24.0.0",
+    "solid-js": "1.9.12",
     "typescript": "^5.8.0"
   }
 }

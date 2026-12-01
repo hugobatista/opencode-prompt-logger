@@ -1,6 +1,7 @@
 // Build the npm entrypoints into a staging directory, then swap it into
 // `dist` in one rename. The running plugin service watches `dist`; deleting it
 // in place would make it observe missing entrypoints for the whole build.
+import solidPlugin from "@opentui/solid/bun-plugin"
 import { existsSync, renameSync, rmSync } from "node:fs"
 import { join } from "node:path"
 
@@ -17,13 +18,25 @@ if (!existsSync(dist) && existsSync(previous)) renameSync(previous, dist)
 rmSync(staging, { recursive: true, force: true })
 
 const result = await Bun.build({
-  entrypoints: ["src/index.ts", "src/rpc.ts"],
+  entrypoints: ["src/index.ts", "src/rpc.ts", "src/tui.tsx"],
   outdir: staging,
   target: "bun",
   format: "esm",
   sourcemap: "external",
-  // The plugin SDK and its RPC schema are host-provided, so they stay external.
-  external: ["@opencode/plugin", "@opencode/plugin/rpc"],
+  // The host compiles Solid JSX with this transform. Without it, Bun emits a
+  // jsx-dev-runtime import that has no runtime behind it inside node_modules.
+  plugins: [solidPlugin],
+  // The plugin SDK, the TUI runtime and the theme are host-provided.
+  external: [
+    "@opencode/plugin",
+    "@opencode/plugin/rpc",
+    "@opencode/plugin/tui",
+    "@opencode/plugin/tui/context",
+    "@opencode/theme",
+    "@opentui/core",
+    "@opentui/solid",
+    "solid-js",
+  ],
 })
 
 for (const log of result.logs) {
@@ -60,4 +73,4 @@ try {
 }
 rmSync(previous, { recursive: true, force: true })
 
-console.log("built dist/index.js + dist/rpc.js + declarations")
+console.log("built dist/index.js + dist/rpc.js + dist/tui.js + declarations")
