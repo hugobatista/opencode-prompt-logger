@@ -1,6 +1,6 @@
 import { appendFileSync, mkdirSync, renameSync, statSync } from "node:fs"
 import { dirname } from "node:path"
-import { defaultFile, hardenDirectory, hardenFile, isDefaultDir, resolveLogFile } from "./log/paths"
+import { ensureRegularFile, hardenDirectory, hardenFile, isDefaultDir, resolveLogFile } from "./log/paths"
 
 export { defaultFile } from "./log/paths"
 
@@ -138,6 +138,9 @@ export function createWriter(
     if (ready) return
     mkdirSync(directory, { recursive: true, mode: 0o700 })
     if (privateDirectory) hardenDirectory(directory)
+    // A directory, a device or a FIFO at the path would fail obscurely or
+    // block the append. A symlink to a regular file is fine.
+    ensureRegularFile(file)
     // An older version created the file with the process umask (0644 under
     // 0022). Harden it before the first append, so a rotation keeps the mode.
     hardenFile(file)
