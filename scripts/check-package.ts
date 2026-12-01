@@ -44,8 +44,39 @@ for (const file of [
   "dist/rpc.d.ts",
   "dist/tui.js",
   "dist/tui.d.ts",
+  "dist/gui-experimental.cjs",
 ]) {
   if (!existsSync(join(root, file))) fail(`missing ${file}`)
 }
 
-console.log(`check:package ok · ${Object.keys(pkg.exports ?? {}).length} exports`)
+const gui = readFileSync(join(root, "dist", "gui-experimental.cjs"), "utf8")
+if (/\bimport\s*\(/.test(gui)) fail("the GUI bundle contains a dynamic import")
+const required = new Set<string>()
+for (const match of gui.matchAll(/require\("([^"]+)"\)/g)) {
+  const name = match[1]
+  if (name !== undefined) required.add(name)
+}
+const allowed = new Set([
+  "effect",
+  "solid-js",
+  "solid-js/web",
+  "solid-js/store",
+  "@opencode/plugin/gui",
+  "@opencode/plugin/gui/main",
+  "@opencode/plugin/gui/file",
+  "@opencode/plugin/gui/review",
+  "@opencode/plugin/gui/browser",
+  "@opencode/plugin/rpc",
+  "@opencode/schema/rpc",
+  "@opencode/client",
+  "@opencode/client/effect",
+  "@opencode/client/solid",
+])
+for (const name of required) {
+  if (!allowed.has(name)) fail(`the GUI bundle requires a module the app does not provide: ${name}`)
+  if (name.startsWith("bun:") || name.startsWith("node:")) fail(`the GUI bundle requires a Node/Bun module: ${name}`)
+}
+
+console.log(
+  `check:package ok · ${Object.keys(pkg.exports ?? {}).length} exports · gui requires ${[...required].sort().join(", ")}`,
+)

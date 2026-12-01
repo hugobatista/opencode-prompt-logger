@@ -50,12 +50,15 @@
       "types": "./dist/tui.d.ts",
       "import": "./dist/tui.js",
       "default": "./dist/tui.js"
-    }
+    },
+    "./gui-experimental": "./dist/gui-experimental.cjs"
   },
   "scripts": {
     "test": "bun test",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.gui.json",
     "build": "bun run scripts/build.ts",
+    "build:gui": "vite build",
+    "dev:gui": "vite build --watch",
     "bench": "bun run scripts/bench.ts",
     "check:package": "bun run scripts/check-package.ts",
     "prepublishOnly": "bun run typecheck && bun run build && bun test && bun run check:package"
@@ -68,6 +71,7 @@
     "solid-js": ">=1.9.12"
   },
   "devDependencies": {
+    "@happy-dom/global-registrator": "20.0.11",
     "@opencode/plugin": "2.4.3",
     "@opencode/theme": "2.4.3",
     "@opentui/core": "0.9.9",
@@ -75,6 +79,8 @@
     "@types/bun": "^1.4.1",
     "@types/node": "^24.0.0",
     "solid-js": "1.9.12",
-    "typescript": "^5.8.0"
+    "typescript": "^5.8.0",
+    "vite": "^7",
+    "vite-plugin-solid": "^2.11"
   }
 }

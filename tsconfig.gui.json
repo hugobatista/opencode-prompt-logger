@@ -1,0 +1,20 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "lib": ["ESNext", "DOM", "DOM.Iterable"],
+    "jsx": "react-jsx",
+    "jsxImportSource": "solid-js",
+    "types": ["vite/client", "bun"],
+    "noEmit": true
+  },
+  "include": [
+    "src/gui.tsx",
+    "src/gui/**/*",
+    "src/rpc.ts",
+    "src/rpc-client.ts",
+    "src/settings.ts",
+    "src/view-model.ts",
+    "vite.config.ts"
+  ],
+  "exclude": []
+}

@@ -1,0 +1,198 @@
+/* Desktop prompt log panel. The colours are the app's v2 tokens, so the panel
+   follows the user's theme in light and dark mode. */
+
+[data-component="pl-panel"] {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: var(--v2-background-bg-base);
+  color: var(--v2-text-text-base);
+}
+
+[data-slot="pl-header"] {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px 8px;
+  border-bottom: 0.5px solid var(--v2-border-border-base);
+  flex: none;
+}
+
+[data-slot="pl-title-row"] {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+[data-slot="pl-title"] {
+  flex: none;
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 600;
+  letter-spacing: -0.04px;
+}
+
+[data-slot="pl-subtitle"] {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--v2-text-text-muted);
+}
+
+[data-slot="pl-controls"] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+[data-slot="pl-controls"] [data-component="oui-control"] {
+  min-width: 0;
+}
+
+[data-slot="pl-warning"] {
+  padding: 6px 12px;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--v2-state-fg-warning);
+  border-bottom: 0.5px solid var(--v2-border-border-base);
+  flex: none;
+}
+
+[data-slot="pl-body"] {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  scrollbar-gutter: stable;
+  padding: 4px 0 12px;
+}
+
+[data-slot="pl-rows"] {
+  display: flex;
+  flex-direction: column;
+  padding: 0 6px;
+}
+
+[data-slot="pl-row"] {
+  display: block;
+  width: 100%;
+  min-height: 20px;
+  padding: 2px 6px;
+  margin: 0;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  text-align: left;
+  font-family: var(--v2-font-family-mono, var(--font-family-mono, monospace));
+  font-size: 12px;
+  line-height: 16px;
+  color: inherit;
+  white-space: pre;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+[data-slot="pl-row"]:hover,
+[data-slot="pl-row"]:focus-visible,
+[data-slot="pl-row"][data-selected="true"] {
+  background: var(--v2-background-bg-layer-01);
+}
+
+[data-slot="pl-row"][data-selected="true"] {
+  box-shadow: inset 0 0 0 1px var(--v2-border-border-focus);
+}
+
+[data-slot="pl-row"][data-type="http"] {
+  color: var(--v2-text-text-accent);
+}
+
+[data-slot="pl-loading"],
+[data-slot="pl-empty"],
+[data-slot="pl-error"] {
+  padding: 14px 12px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--v2-text-text-muted);
+}
+
+[data-slot="pl-error"] {
+  color: var(--v2-state-fg-danger);
+}
+
+[data-slot="pl-footer"] {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 12px;
+  border-top: 0.5px solid var(--v2-border-border-base);
+  flex: none;
+}
+
+[data-slot="pl-detail-head"] {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 8px 12px 4px;
+  flex: none;
+}
+
+[data-slot="pl-detail-head"] [data-slot="pl-subtitle"] {
+  flex: 1;
+}
+
+[data-slot="pl-detail"] {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  scrollbar-gutter: stable;
+  padding: 4px 12px 12px;
+}
+
+[data-slot="pl-section-title"] {
+  margin: 10px 0 4px;
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 600;
+  color: var(--v2-text-text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+[data-slot="pl-pre"] {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: var(--v2-font-family-mono, var(--font-family-mono, monospace));
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--v2-text-text-base);
+}
+
+[data-slot="pl-meta"] {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--v2-text-text-muted);
+}
+
+[data-slot="pl-path"] {
+  font-family: var(--v2-font-family-mono, var(--font-family-mono, monospace));
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+[data-slot="pl-row-actions"] {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}

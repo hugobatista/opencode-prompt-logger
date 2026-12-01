@@ -59,6 +59,20 @@ if (proc.exitCode !== 0) {
   process.exit(1)
 }
 
+// Vite reads vite.config.ts, compiles the Solid JSX, and writes the single
+// gui-experimental.cjs bundle into staging. The preset keeps the host modules
+// external and does not empty the directory, so the Bun outputs survive.
+const vite = join(root, "node_modules", "vite", "bin", "vite.js")
+const gui = Bun.spawnSync([process.execPath, vite, "build"], {
+  cwd: root,
+  stdio: ["ignore", "inherit", "inherit"],
+  env: { ...process.env, OPENCODE_PROMPT_LOGGER_DIST: staging },
+})
+if (gui.exitCode !== 0) {
+  console.error("vite build failed")
+  process.exit(1)
+}
+
 // Swap the complete staging directory in one rename. The old tree is moved
 // aside first, then restored if the final rename fails, so a failed build
 // leaves the last working `dist` intact.
@@ -73,4 +87,4 @@ try {
 }
 rmSync(previous, { recursive: true, force: true })
 
-console.log("built dist/index.js + dist/rpc.js + dist/tui.js + declarations")
+console.log("built dist/index.js + dist/rpc.js + dist/tui.js + dist/gui-experimental.cjs + declarations")

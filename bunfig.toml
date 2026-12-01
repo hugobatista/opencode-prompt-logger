@@ -1,0 +1,5 @@
+# Tests preload test/preload.ts, which points the bare solid-js specifier at
+# the client build: Bun defaults it to the server build, where signals do not
+# track, while the TUI and desktop stacks use the client build.
+[test]
+preload = ["./test/preload.ts"]
