@@ -738,6 +738,23 @@ After configuring, restart OpenCode and check:
 10. On POSIX, `stat -c '%a %n' "$LOG" "$(dirname "$LOG")"` reports `600` and
     `700` for the default location.
 
+### Desktop panel missing
+
+The desktop app reads the plugin's `features` from the background service. The
+service computes that map when it starts: after changing the package path or
+adding `./tui`/`./rpc`/`./gui-experimental` to an existing checkout, a config
+reload is not enough. Restart the service, then the app:
+
+```sh
+opencode service restart
+opencode api get /api/plugin   # prompt-logger must list gui:true and tui:true
+```
+
+Then restart the terminal UI and reopen OpenCode Desktop. In Desktop, check
+**Settings > Extensions > Plugins** that `prompt-logger` is listed and its GUI
+switch is on. If the API still reports only `server:true`, the service is still
+running the old feature map.
+
 ## Development
 
 ```sh
