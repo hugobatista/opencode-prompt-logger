@@ -1,6 +1,8 @@
 import { appendFileSync, mkdirSync, renameSync, statSync } from "node:fs"
-import { homedir } from "node:os"
-import { dirname, join } from "node:path"
+import { dirname } from "node:path"
+import { defaultFile, hardenDirectory, hardenFile, isDefaultDir, resolveLogFile } from "./log/paths"
+
+export { defaultFile } from "./log/paths"
 
 export type Options = {
   /** NDJSON destination for captured prompts. */
@@ -16,31 +18,6 @@ export type Options = {
    * single growing file.
    */
   rotateBytes?: number | false
-}
-
-/**
- * NDJSON destination used when no `file` option is configured: the per-user
- * state directory of the current OS, never a shared temp directory.
- *
- * - Windows: `%LOCALAPPDATA%\opencode\prompts.ndjson`
- * - macOS: `~/Library/Application Support/opencode/prompts.ndjson`
- * - Linux/other: `$XDG_STATE_HOME/opencode/prompts.ndjson`, falling back to
- *   `~/.local/state/opencode/prompts.ndjson`
- *
- * Pure by design so every OS can be asserted from any machine.
- */
-export function defaultFile(
-  env: Record<string, string | undefined> = process.env,
-  platform: string = process.platform,
-): string {
-  const name = join("opencode", "prompts.ndjson")
-  if (platform === "win32") {
-    return join(env.LOCALAPPDATA ?? join(homedir(), "AppData", "Local"), name)
-  }
-  if (platform === "darwin") {
-    return join(homedir(), "Library", "Application Support", name)
-  }
-  return join(env.XDG_STATE_HOME ?? join(homedir(), ".local", "state"), name)
 }
 
 /** Rotation point used when no `rotateBytes` option is configured: 256 MiB. */
@@ -77,8 +54,8 @@ export type HttpEvent = {
   readonly request: Request
 }
 
-export function resolveFile(options: Options): string {
-  return options.file ?? defaultFile()
+export function resolveFile(options: Options, base?: string): string {
+  return resolveLogFile(options.file, base)
 }
 
 export function isEnabled(options: Options): boolean {
@@ -113,14 +90,31 @@ export type Write = (record: LogRecord) => void
  * a second writer on the same file (a TUI and a server, say) cannot push it
  * past the rotation point unnoticed. A failed write or rotation is reported on
  * stderr and swallowed: a logger must never break a model request.
+ *
+ * The parent directory is created on the first write, not when the plugin
+ * loads: a disabled plugin must not create a directory. The file is created
+ * owner-only where POSIX allows, and an existing file is hardened once before
+ * the first append.
  */
 export function createWriter(file: string, rotateBytes: number = DEFAULT_ROTATE_BYTES): Write {
-  // The log holds unredacted prompts: private to the user where POSIX allows.
-  mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
   const backup = `${file}.1`
+  const directory = dirname(file)
+  const privateDirectory = isDefaultDir(directory)
+  let ready = false
+
+  const prepare = () => {
+    if (ready) return
+    mkdirSync(directory, { recursive: true, mode: 0o700 })
+    if (privateDirectory) hardenDirectory(directory)
+    // An older version created the file with the process umask (0644 under
+    // 0022). Harden it before the first append, so a rotation keeps the mode.
+    hardenFile(file)
+    ready = true
+  }
 
   return (record) => {
     try {
+      prepare()
       const line = JSON.stringify({ at: new Date().toISOString(), ...record }) + "\n"
       const size = Buffer.byteLength(line, "utf8")
       const current = existingSize(file)
@@ -136,7 +130,7 @@ export function createWriter(file: string, rotateBytes: number = DEFAULT_ROTATE_
         }
       }
 
-      appendFileSync(file, line)
+      appendFileSync(file, line, { mode: 0o600 })
     } catch (error) {
       console.error(`prompt-logger: ${String(error)}`)
     }

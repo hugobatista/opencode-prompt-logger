@@ -19,6 +19,7 @@ async function createHarness(options: Options) {
   const hooks = new Map<string, Callback[]>()
   const ctx = {
     options,
+    location: { directory: ROOT },
     session: {
       hook: async (name: string, callback: Callback) => {
         hooks.set(name, [...(hooks.get(name) ?? []), callback])

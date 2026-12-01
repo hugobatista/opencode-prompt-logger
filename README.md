@@ -39,12 +39,16 @@ request, in a file you can search with `jq`.
 - Registers `ctx.session.hook("http.request", …)` and writes one `http` record
   with the request `url` and the raw body. Bodies are one-shot streams, so the
   plugin reads a clone and leaves the original untouched.
-- Creates missing parent directories for the output file, with `0700`
-  permissions on POSIX, because the log holds unredacted prompts.
-- Writes to the per-user state directory of your OS by default — no shared
-  temp directory. Windows uses `%LOCALAPPDATA%\opencode\`, macOS
-  `~/Library/Application Support/opencode/`, and Linux
-  `$XDG_STATE_HOME/opencode/`. Override it with the `file` option.
+- Creates the log with **owner-only permissions** (`0600` on POSIX) and its
+  own directory with `0700`, because the log holds unredacted prompts. An
+  existing file created by an older version is hardened before the first
+  append.
+- Writes to a plugin-owned directory under the per-user state directory of
+  your OS by default — never a shared temp directory. Windows uses
+  `%LOCALAPPDATA%\opencode\prompt-logger\`, macOS
+  `~/Library/Application Support/opencode/prompt-logger/`, and Linux
+  `$XDG_STATE_HOME/opencode/prompt-logger/`. Override it with the `file`
+  option.
 - Rotates at `rotateBytes` (256 MiB by default), keeping the previous copy as
   `<file>.1`, so a forgotten log cannot fill the disk unbounded.
 - Is **enabled by default** after installation, and can be turned off with the
@@ -75,10 +79,11 @@ Do not leave it running as everyday logging:
 - **Credentials in context** — anything that reached the model (API keys in
   tool output, tokens, private keys) lands in the file, including in
   `<file>.1`.
-- **Shared machines** — the default destination is a per-user state
-  directory, private to your account on Windows and macOS and created with
-  `0700` permissions on POSIX. It is still a file on a disk someone else may
-  have access to: don't set `file` to a shared or world-readable location.
+- **Shared machines** — the default log is `0600` in a `0700` plugin
+  directory on POSIX, and inherits the user's ACLs on Windows. A custom
+  `file` keeps the file `0600`, but its parent directory is not the plugin's
+  to restrict: don't point `file` at a shared or world-readable location. The
+  UI reports a warning when it detects one.
 - **Sharing** — never paste the file, a line, or a record into an issue, a
   chat, or a support ticket without redacting it first.
 
@@ -136,11 +141,11 @@ Set the log path once; every command below uses it.
 
 ```sh
 # Linux (default)
-export LOG="$HOME/.local/state/opencode/prompts.ndjson"
+export LOG="$HOME/.local/state/opencode/prompt-logger/prompts.ndjson"
 # macOS (default)
-# export LOG="$HOME/Library/Application Support/opencode/prompts.ndjson"
+# export LOG="$HOME/Library/Application Support/opencode/prompt-logger/prompts.ndjson"
 # Windows, Git Bash or WSL (%LOCALAPPDATA% is usually C:\Users\you\AppData\Local)
-# export LOG="$LOCALAPPDATA/opencode/prompts.ndjson"
+# export LOG="$LOCALAPPDATA/opencode/prompt-logger/prompts.ndjson"
 # Override: set LOG to whatever the `file` option says.
 
 ls -lh "$LOG"*      # the current log and its .1 backup
@@ -149,7 +154,7 @@ wc -l "$LOG"
 
 ```powershell
 # Windows (PowerShell)
-$LOG = "$env:LOCALAPPDATA\opencode\prompts.ndjson"
+$LOG = "$env:LOCALAPPDATA\opencode\prompt-logger\prompts.ndjson"
 Get-Item "$LOG*"
 (Get-Content $LOG | Measure-Object -Line).Lines
 ```
@@ -224,7 +229,7 @@ rotates at 256 MiB.
       "package": "opencode-prompt-logger",
       "options": {
         "enabled": true,
-        "file": "/home/me/.local/state/opencode/prompts.ndjson", // Linux default
+        "file": "/home/me/.local/state/opencode/prompt-logger/prompts.ndjson", // Linux default
         "http": true,
         "rotateBytes": 268435456
       }
@@ -236,17 +241,23 @@ rotates at 256 MiB.
 | Option        | Type             | Default               | Description                                                                                                                                    |
 | ------------- | ---------------- | --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
 | `enabled`     | boolean          | `true`                | `false` keeps the plugin installed but idle: no hooks, no file.                                                                                 |
-| `file`        | string           | OS state directory    | NDJSON destination. Parent directories are created on first write with `0700` on POSIX.                                                         |
+| `file`        | string           | OS state directory    | NDJSON destination. The file is created `0600` on POSIX; a relative path is resolved against the project directory.                              |
 | `http`        | boolean          | `true`                | Log the raw provider body. `false` keeps only the `assembled` records.                                                                          |
 | `rotateBytes` | number or false  | `268435456` (256 MiB) | Rotation point: the file is renamed to `<file>.1` and a fresh one starts, so the disk is bounded at roughly twice this value. `false` never rotates. |
 
 Default paths when `file` is not set:
 
-| OS      | Default log path                                              |
-| ------- | ------------------------------------------------------------- |
-| Windows | `%LOCALAPPDATA%\opencode\prompts.ndjson`                      |
-| macOS   | `~/Library/Application Support/opencode/prompts.ndjson`       |
-| Linux   | `$XDG_STATE_HOME/opencode/prompts.ndjson`, or `~/.local/state/opencode/prompts.ndjson` when `XDG_STATE_HOME` is unset |
+| OS      | Default log path                                                              |
+| ------- | ----------------------------------------------------------------------------- |
+| Windows | `%LOCALAPPDATA%\opencode\prompt-logger\prompts.ndjson`                        |
+| macOS   | `~/Library/Application Support/opencode/prompt-logger/prompts.ndjson`         |
+| Linux   | `$XDG_STATE_HOME/opencode/prompt-logger/prompts.ndjson`, or `~/.local/state/opencode/prompt-logger/prompts.ndjson` when `XDG_STATE_HOME` is unset |
+
+> **Changed in 0.2.0.** The default moved from
+> `.../opencode/prompts.ndjson` to the plugin-owned
+> `.../opencode/prompt-logger/prompts.ndjson`, so the plugin can create a
+> private directory without chmodding the shared `opencode` tree. Set `file`
+> to the old path to keep using an existing log.
 
 ## Enabling, disabling and uninstalling
 
@@ -568,7 +579,7 @@ instead of the npm package:
   "plugins": [
     {
       "package": "/absolute/path/opencode-prompt-logger/src",
-      "options": { "file": "/home/me/.local/state/opencode/prompts.ndjson" }
+      "options": { "file": "/home/me/.local/state/opencode/prompt-logger/prompts.ndjson" }
     }
   ]
 }

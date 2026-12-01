@@ -25,7 +25,7 @@ export default Plugin.define({
     // Disabled means idle: no hooks and no output file.
     if (!isEnabled(options)) return
 
-    const write = createWriter(resolveFile(options), resolveRotateBytes(options))
+    const write = createWriter(resolveFile(options, ctx.location?.directory), resolveRotateBytes(options))
 
     for (const kind of CONTEXT_KINDS) {
       await ctx.session.hook(kind, (event) => {
