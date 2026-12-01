@@ -108,7 +108,7 @@ export default Plugin.define({
           { id: "rotate-now", title: "Rotate now", keywords: "backup" },
         ]
       },
-      render: (input) => <LogSettings target={input.target} />,
+      render: () => <LogSettings />,
     })
   },
 })

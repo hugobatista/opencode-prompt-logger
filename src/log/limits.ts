@@ -37,8 +37,6 @@ export const BENCH_BUDGETS = {
   heapMb: 256,
 } as const
 
-export const SOURCES: readonly LogSource[] = ["current", "backup"]
-
 export function clampInteger(value: unknown, min: number, max: number, fallback: number): number {
   if (typeof value !== "number" || !Number.isFinite(value)) return fallback
   return Math.min(max, Math.max(min, Math.round(value)))

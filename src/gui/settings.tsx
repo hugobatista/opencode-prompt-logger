@@ -6,10 +6,6 @@ import type { SettingsOverrides } from "../settings"
 import { promptLogApi } from "../rpc-client"
 import { displayText, formatBytes } from "../view-model"
 
-type Props = {
-  readonly target?: string | undefined
-}
-
 const ROTATE_PRESETS = [
   { value: "64", bytes: 64 * 1024 * 1024, label: "64 MB" },
   { value: "256", bytes: 256 * 1024 * 1024, label: "256 MB" },
@@ -42,7 +38,7 @@ function warningLabel(warning: string): string {
  * Settings page: effective log settings, file health and the maintenance
  * actions. It never lists records; the session panel is the viewer.
  */
-export function LogSettings(props: Props) {
+export function LogSettings() {
   const ctx = usePlugin()
   const [tick, setTick] = createSignal(0)
   const [busy, setBusy] = createSignal(false)

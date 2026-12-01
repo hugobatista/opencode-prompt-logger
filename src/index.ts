@@ -6,9 +6,6 @@ import {
   createWriter,
   httpRecord,
   resolveFile,
-  resolveRotateBytes,
-  isEnabled,
-  shouldLogHttp,
   type Options,
   type WriteError,
 } from "./core"
@@ -16,7 +13,6 @@ import { EVENT_COALESCE_MS } from "./log/limits"
 import { rotateLog, truncateLog } from "./log/maintain"
 import { LogError, clearReadCache, fileStatus, listLog, readLog, searchLog } from "./log/read"
 import { invalidateIndex, indexInfo, isArmed } from "./log/scan"
-import type { LogSource } from "./log/types"
 import {
   CONTRACT_VERSION,
   PromptLogger,
@@ -27,7 +23,6 @@ import {
   type ReadRequest,
   type ReadResponse,
   type ResetSettingsResponse,
-  type RotateRequest,
   type RotateResponse,
   type SearchRequest,
   type SearchResponse,

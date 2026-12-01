@@ -1,6 +1,6 @@
 import { Rpc } from "@opencode/plugin/rpc"
 import type { EffectiveSettings, SettingOrigin, SettingsOverrides } from "./settings"
-import type { IndexState, LogSource, LogSummary, ModelRef } from "./log/types"
+import type { IndexState, LogSource, LogSummary } from "./log/types"
 import type { SearchMatch } from "./log/read"
 import type { TruncateTarget } from "./log/maintain"
 
