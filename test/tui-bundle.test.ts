@@ -25,12 +25,21 @@ if (existsSync(bundle)) {
         default: { setup: (ctx: unknown) => (() => void) | void }
       }
       const slots: Array<Record<string, unknown>> = []
+      const pages: Array<Record<string, unknown>> = []
       const layers: Array<{ commands?: Array<Record<string, unknown>> }> = []
       const ctx = {
         ui: {
           slot: (claim: Record<string, unknown>) => {
             slots.push(claim)
             return () => {}
+          },
+          router: {
+            register: (page: Record<string, unknown>) => {
+              pages.push(page)
+              return () => {}
+            },
+            navigate: () => {},
+            current: () => ({ type: "home" }),
           },
           panel: { open: () => true, current: () => undefined, close: () => {} },
           toast: { show: () => {} },
@@ -45,8 +54,12 @@ if (existsSync(bundle)) {
       expect(slots).toHaveLength(1)
       expect(slots[0]?.append).toBe("session.panel")
       expect(typeof slots[0]?.render).toBe("function")
+      expect(pages).toHaveLength(1)
+      expect(pages[0]?.name).toBe("prompt-logger")
+      expect(typeof pages[0]?.render).toBe("function")
       expect(layers).toHaveLength(1)
       expect(layers[0]?.commands?.[0]?.slash).toEqual({ name: "prompt-log" })
+      expect(layers[0]?.commands?.[1]?.title).toBe("Prompt logger settings")
       cleanup?.()
     })
   })

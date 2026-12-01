@@ -437,9 +437,11 @@ export function LogPanel(props: Props) {
               </Show>
               <Show when={rows().length === 0 && !list.loading && list.error === undefined}>
                 <div data-slot="pl-empty">
-                  {status.latest?.settings.enabled.value === false
-                    ? "Logging is off. Enable it in Settings, then send a prompt."
-                    : "No entries match. The index fills as the log is read."}
+                  {source() === "backup" && status.latest?.backup.exists === false
+                    ? "No rotated backup exists yet. Switch back to the current log."
+                    : status.latest?.settings.enabled.value === false
+                      ? "Logging is off. Enable it in Settings, then send a prompt."
+                      : "No entries match. The index fills as the log is read."}
                 </div>
               </Show>
               <div data-slot="pl-rows">

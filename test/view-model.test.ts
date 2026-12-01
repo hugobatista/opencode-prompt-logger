@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import {
   entryLine,
   entryTitle,
+  fitText,
   formatBytes,
   formatTime,
   modelLabel,
@@ -29,6 +30,12 @@ describe("view-model formatting", () => {
     expect(formatTime("2026-12-01T10:03:04.000Z")).toBe("10:03:04")
     expect(formatTime(null)).toBe("—")
     expect(formatTime("not a date")).toBe("not a date")
+  })
+
+  test("fits a list row into the terminal width", () => {
+    expect(fitText("abcdef", 4)).toBe("abc…")
+    expect(fitText("abc", 3)).toBe("abc")
+    expect(fitText("abc", 0)).toBe("")
   })
 
   test("formats the model and the list line", () => {

@@ -5,11 +5,13 @@ import {
   Panel,
   Plugin,
   SettingsPage,
+  Slot,
   Style,
   type Command as CommandItem,
   type MenuItem as MenuItemItem,
   type PanelTab,
 } from "@opencode/plugin/gui"
+import { LogHeaderButton } from "./gui/header"
 import { LogPanel } from "./gui/panel"
 import { LogSettings } from "./gui/settings"
 import css from "./gui/log.css?inline"
@@ -78,17 +80,32 @@ export default Plugin.define({
         run: () => {
           const session = ctx.sessions.current()
           if (session === undefined) {
-            ctx.toast.show({
-              title: "Prompt log",
-              description: "Open a session first, then run /prompt-log",
-              variant: "error",
-            })
+            // The settings page is global: logging can be enabled before a
+            // session exists, which is exactly when you need it.
+            ctx.layout.settings("prompt-logger")
             return
           }
           ctx.layout.open(`${ctx.id}:log`, session, { tab: "select" })
         },
       }),
     )
+
+    ctx.add(
+      Command,
+      (): CommandItem => ({
+        id: "settings",
+        title: "Prompt logger settings",
+        description: "Configure logging and maintain the prompt log without a session",
+        group: "Prompt logger",
+        section: "general",
+        run: () => ctx.layout.settings("prompt-logger"),
+      }),
+    )
+
+    ctx.add(Slot, {
+      at: "session.header",
+      render: (input) => <LogHeaderButton session={input.session} />,
+    })
 
     ctx.add(SettingsPage, {
       id: "prompt-logger",

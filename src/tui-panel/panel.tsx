@@ -1,12 +1,12 @@
 /** @jsxImportSource @opentui/solid */
 import { TextAttributes, type RGBA } from "@opentui/core"
-import type { Context, PanelInput } from "@opencode/plugin/tui/context"
+import type { Context } from "@opencode/plugin/tui/context"
 import { For, Show, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js"
 import type { LogSummary } from "../log/types"
 import { promptLogApi } from "../rpc-client"
 import { CONTRACT_VERSION, type ListResponse, type StatusResponse } from "../rpc"
 import type { SettingsOverrides } from "../settings"
-import { DETAIL_PAGE, displayText, entryLine, entryTitle, formatBytes, sectionsFor } from "../view-model"
+import { DETAIL_PAGE, displayText, entryLine, entryTitle, fitText, formatBytes, sectionsFor } from "../view-model"
 
 type Scroller = { scrollChildIntoView?: ((id: string) => void) | undefined }
 type Detail = { readonly entry: LogSummary; readonly sections: readonly { title: string; text: string }[] }
@@ -23,16 +23,32 @@ const ROTATE_PRESETS: readonly { title: string; value: number | false }[] = [
 ]
 
 /**
- * The prompt log session panel. It owns the keyboard while open: the list is
- * navigated with j/k, Enter opens one record, and every metadata change is
- * fetched through the bounded RPC, never from the file directly.
+ * The prompt log viewer, shared by the session panel and the global page.
+ *
+ * - With `sessionID`, it starts scoped to that session (the panel).
+ * - Without it, it starts on all sessions and works from Home, before any
+ *   session exists; the settings dialog can then turn logging on.
+ *
+ * It owns the keyboard while mounted: j/k navigate, Enter opens one record,
+ * and every metadata change goes through the bounded RPC, never the file.
  */
-export function LogPanel(props: { readonly ctx: Context; readonly panel: PanelInput }) {
+export function LogView(props: {
+  readonly ctx: Context
+  readonly sessionID?: string
+  readonly initialScope?: "session" | "all"
+  /** Open the settings dialog once the status is available (global page). */
+  readonly openSettings?: boolean
+  /** Terminal columns available to the list; long rows are truncated. */
+  readonly width?: number
+  readonly close: () => void
+}) {
   const [status, setStatus] = createSignal<StatusResponse>()
   const [entries, setEntries] = createSignal<readonly LogSummary[]>([])
   const [cursor, setCursor] = createSignal(0)
   const [source, setSource] = createSignal<Source>("current")
-  const [scope, setScope] = createSignal<Scope>("session")
+  const [scope, setScope] = createSignal<Scope>(
+    props.initialScope ?? (props.sessionID === undefined ? "all" : "session"),
+  )
   const [type, setType] = createSignal<TypeFilter>("all")
   const [filter, setFilter] = createSignal("")
   const [live, setLive] = createSignal(true)
@@ -73,7 +89,7 @@ export function LogPanel(props: { readonly ctx: Context; readonly panel: PanelIn
   function listInput(before?: number) {
     return {
       source: source(),
-      ...(scope() === "session" ? { sessionID: props.panel.sessionID } : {}),
+      ...(scope() === "session" && props.sessionID !== undefined ? { sessionID: props.sessionID } : {}),
       ...(type() === "all" ? {} : { type: type() }),
       ...(filter().trim() === "" ? {} : { query: filter().trim() }),
       limit: 50,
@@ -270,6 +286,7 @@ export function LogPanel(props: { readonly ctx: Context; readonly panel: PanelIn
   })
 
   const detailPage = createMemo(() => detailLines().slice(detailOffset(), detailOffset() + DETAIL_PAGE))
+  const rowWidth = (): number => Math.max(40, (props.width ?? 100) - 4)
 
   function scrollDetail(delta: number): void {
     const total = detailLines().length
@@ -427,6 +444,10 @@ export function LogPanel(props: { readonly ctx: Context; readonly panel: PanelIn
   }
 
   function toggleScope(): void {
+    if (props.sessionID === undefined) {
+      toast("No session is routed; the viewer shows all sessions", "info")
+      return
+    }
     setScope(scope() === "session" ? "all" : "session")
   }
 
@@ -445,7 +466,7 @@ export function LogPanel(props: { readonly ctx: Context; readonly panel: PanelIn
     const index = current?.index
     const settings = current?.settings
     const lines = [
-      `Prompt log · ${path}`,
+      `Prompt log${props.sessionID === undefined ? " · all sessions" : ""} · ${path}`,
       current === undefined
         ? "waiting for the prompt logger rpc…"
         : `size ${formatBytes(current.file.bytes)} · backup ${formatBytes(current.backup.bytes)} · records ${index?.entries ?? 0}${
@@ -505,7 +526,7 @@ export function LogPanel(props: { readonly ctx: Context; readonly panel: PanelIn
           }),
           command("prompt-logger.detail.back", "Back to the list", "escape", closeDetail),
           command("prompt-logger.detail.backspace", "Back to the list", "backspace", closeDetail),
-          command("prompt-logger.detail.close", "Close the panel", "q", () => props.panel.close()),
+          command("prompt-logger.detail.close", "Close the viewer", "q", () => props.close()),
         ],
       }
     }
@@ -536,8 +557,8 @@ export function LogPanel(props: { readonly ctx: Context; readonly panel: PanelIn
         command("prompt-logger.help", "Help", "?", () => {
           setHelp((value) => !value)
         }),
-        command("prompt-logger.close", "Close the panel", "escape", () => props.panel.close()),
-        command("prompt-logger.close.q", "Close the panel", "q", () => props.panel.close()),
+        command("prompt-logger.close", "Close the viewer", "escape", () => props.close()),
+        command("prompt-logger.close.q", "Close the viewer", "q", () => props.close()),
       ],
     }
   })
@@ -554,6 +575,13 @@ export function LogPanel(props: { readonly ctx: Context; readonly panel: PanelIn
       { defer: true },
     ),
   )
+
+  let settingsOpened = false
+  createEffect(() => {
+    if (props.openSettings !== true || settingsOpened || status() === undefined) return
+    settingsOpened = true
+    void settingsDialog()
+  })
 
   void refreshStatus()
   void refreshList("reset")
@@ -626,16 +654,18 @@ export function LogPanel(props: { readonly ctx: Context; readonly panel: PanelIn
                     bg={selected() ? props.ctx.theme.background.raised.high : undefined}
                     attributes={selected() ? TextAttributes.BOLD : undefined}
                   >
-                    {entryLine(entry)}
+                    {fitText(entryLine(entry), rowWidth())}
                   </text>
                 )
               }}
             </For>
             <Show when={entries().length === 0 && !indexing()}>
               <text fg={color("muted")}>
-                {status()?.settings.enabled.value === false
-                  ? "logging is off; enable it from the settings (c)"
-                  : "no entries yet; the index will fill as the log is read"}
+                {source() === "backup" && status()?.backup.exists === false
+                  ? "no rotated backup exists yet; press s for the current log"
+                  : status()?.settings.enabled.value === false
+                    ? "logging is off; enable it from the settings (c)"
+                    : "no entries yet; the index will fill as the log is read"}
               </text>
             </Show>
             <Show when={indexing()}>

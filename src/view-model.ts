@@ -48,6 +48,13 @@ export function displayText(value: string | null | undefined, limit = 500): stri
   return sanitizeTerminal(value ?? "", limit)
 }
 
+/** One terminal row: never let a list entry wrap into the next record. */
+export function fitText(text: string, width: number): string {
+  if (width <= 0) return ""
+  if (text.length <= width) return text
+  return `${text.slice(0, Math.max(0, width - 1))}…`
+}
+
 function shortSession(sessionID: string | null): string {
   if (sessionID === null) return "—"
   return sessionID.length <= 12 ? sessionID : sessionID.slice(0, 12)

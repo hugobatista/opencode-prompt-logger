@@ -84,9 +84,14 @@ server and never open the log file themselves.
 
 ### TUI
 
-Open a session and run **`/prompt-log`** (or **Prompt log** in the command
-palette). The panel opens full screen and lists the newest records for that
-session.
+In a session, run **`/prompt-log`** (or **Prompt log** in the command palette).
+The panel opens full screen and lists the newest records for that session.
+
+From **Home**, the palette's **Prompt log** opens the global page instead: all
+sessions, and the same settings and maintenance actions. **Prompt logger
+settings** opens that page with the settings dialog already open. This is how
+logging is turned on before any session exists — the slash command needs a
+session, the palette command does not.
 
 | Key            | Action                                                       |
 | -------------- | ------------------------------------------------------------ |
@@ -95,7 +100,7 @@ session.
 | `Enter`        | Open the selected record                                     |
 | `n`            | Load older entries (at most 200 are kept in memory)          |
 | `s`            | Switch between the current log and the `<file>.1` backup     |
-| `a`            | Switch between this session and all sessions                 |
+| `a`            | Switch between this session and all sessions (in the panel)  |
 | `t`            | Cycle all / assembled / HTTP records                         |
 | `f`            | Filter metadata (session, agent, model, type, kind, URL)     |
 | `l`            | Toggle live updates                                          |
@@ -105,7 +110,7 @@ session.
 | `c`            | Runtime settings and reset to the config                     |
 | `R`            | Refresh                                                      |
 | `?`            | Help                                                         |
-| `Esc`          | Back from a record, or close the panel                       |
+| `Esc`          | Back from a record, close the panel, or return Home          |
 
 The record view is plain, sanitized text: metadata, the assembled system
 prompt, a message summary and role list, the tool names, the raw HTTP body
@@ -114,13 +119,18 @@ when it is opened, so the list stays cheap even on a large log.
 
 ### OpenCode Desktop
 
-The same data is available in a **Prompt log** side tab and a **Prompt logger**
-settings page. Install the package in `opencode.json(c)`; the desktop app reads
-its GUI from that server. The side tab is session-scoped by default and has the
-same scope/source/type/filter controls, a live toggle, a record view with
-**Copy JSON** and **Reveal file**, and the confirmed truncate/rotate actions.
-The settings page holds the effective configuration, runtime overrides, file
-path and permissions warnings, index status and the maintenance actions.
+The same data is available in a **Prompt log** side tab, a session-header
+button, the **+** menu, the command palette, and a **Prompt logger** settings
+page. Install the package in `opencode.json(c)`; the desktop app reads its GUI
+from that server. The side tab is session-scoped by default and has the same
+scope/source/type/filter controls, a live toggle, a record view with **Copy
+JSON** and **Reveal file**, and the confirmed truncate/rotate actions. The
+settings page holds the effective configuration, runtime overrides, file path
+and permissions warnings, index status and the maintenance actions.
+
+The palette commands are available without a session as well: **Prompt log**
+falls back to the settings page on Home, and **Prompt logger settings** always
+opens it. Logging can therefore be enabled before the first session starts.
 
 Add `opencode-prompt-logger` to `cli.json` only if the terminal runs against a
 remote server that cannot load the package's TUI part. The desktop GUI API is
@@ -764,22 +774,14 @@ bun run demo        # generate a synthetic log for manual QA
   module map. `test/tui-bundle.test.ts` imports the published TUI entry and
   runs its setup against a minimal context.
 
-To run the server and TUI straight from a checkout, point `plugins` at `src`:
+For local development, build once and point `plugins` at the **package root**,
+not at `src`. The host resolves the package's `exports`, so the same entry
+serves the server, the TUI and the desktop GUI:
 
-```jsonc
-{
-  "plugins": [
-    {
-      "package": "/absolute/path/opencode-prompt-logger/src",
-      "options": { "file": "/home/me/.local/state/opencode/prompt-logger/prompts.ndjson" }
-    }
-  ]
-}
+```sh
+bun run build       # dist/index.js, dist/tui.js, dist/gui-experimental.cjs
+bun run dev:gui     # optional: rebuild the desktop bundle on every change
 ```
-
-The desktop GUI needs the built CJS. Run `bun run build` and point the package
-at the repository root instead (it has a `name` and `exports`, so OpenCode
-resolves `dist/index.js`, `dist/tui.js` and `dist/gui-experimental.cjs`):
 
 ```jsonc
 {
@@ -791,6 +793,12 @@ resolves `dist/index.js`, `dist/tui.js` and `dist/gui-experimental.cjs`):
   ]
 }
 ```
+
+A GUI rebuild reloads the bundle in every Desktop window. Server or TUI source
+changes need `bun run build` and `opencode service restart` (or a config
+reload). Pointing at `src` no longer works with the 2.4 host resolver: it
+expects the package's `./server` and `./tui` exports, which only the root
+manifest provides.
 
 ## Pre-release checklist
 
