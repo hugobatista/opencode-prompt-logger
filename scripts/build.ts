@@ -17,13 +17,13 @@ if (!existsSync(dist) && existsSync(previous)) renameSync(previous, dist)
 rmSync(staging, { recursive: true, force: true })
 
 const result = await Bun.build({
-  entrypoints: ["src/index.ts"],
+  entrypoints: ["src/index.ts", "src/rpc.ts"],
   outdir: staging,
   target: "bun",
   format: "esm",
   sourcemap: "external",
-  // @opencode/plugin is host-provided, so it stays external.
-  external: ["@opencode/plugin"],
+  // The plugin SDK and its RPC schema are host-provided, so they stay external.
+  external: ["@opencode/plugin", "@opencode/plugin/rpc"],
 })
 
 for (const log of result.logs) {
@@ -60,4 +60,4 @@ try {
 }
 rmSync(previous, { recursive: true, force: true })
 
-console.log("built dist/index.js + dist/index.d.ts")
+console.log("built dist/index.js + dist/rpc.js + declarations")

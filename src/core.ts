@@ -9,7 +9,7 @@ export type Options = {
   file?: string
   /** Log the raw HTTP body of every model request. */
   http?: boolean
-  /** Turn logging off: no hooks, no output file. */
+  /** Turn logging off: no writes, no output file. The viewer RPC stays active. */
   enabled?: boolean
   /**
    * Rotate the log at this many bytes, keeping the previous copy as
@@ -18,6 +18,11 @@ export type Options = {
    * single growing file.
    */
   rotateBytes?: number | false
+  /**
+   * Allow the viewer to truncate the log or rotate it. Defaults to `true`.
+   * Set `false` on a shared server where the RPC should be read-only.
+   */
+  maintenance?: boolean
 }
 
 /** Rotation point used when no `rotateBytes` option is configured: 256 MiB. */
@@ -84,6 +89,27 @@ function existingSize(file: string): number {
 
 export type Write = (record: LogRecord) => void
 
+export type WrittenRecord = {
+  readonly at: string
+  readonly offset: number
+  readonly bytes: number
+  readonly rotated: boolean
+  readonly record: LogRecord
+}
+
+export type WriteError = {
+  readonly at: string
+  readonly code?: string
+  readonly message: string
+}
+
+export type WriterOptions = {
+  /** Called after a successful append. It must stay O(1); it is never awaited. */
+  readonly observe?: (written: WrittenRecord) => void
+  /** Called on a swallowed write or rotation error. It never carries a prompt. */
+  readonly onError?: (error: WriteError) => void
+}
+
 /**
  * Append one NDJSON line per record, rotating to `<file>.1` once the file
  * passes `rotateBytes`. The size is read from the file before every write, so
@@ -95,11 +121,20 @@ export type Write = (record: LogRecord) => void
  * loads: a disabled plugin must not create a directory. The file is created
  * owner-only where POSIX allows, and an existing file is hardened once before
  * the first append.
+ *
+ * `rotateBytes` may be a getter so a runtime override takes effect without
+ * re-registering hooks. The observer is called after the append and only
+ * copies small metadata; it never parses or serialises the record again.
  */
-export function createWriter(file: string, rotateBytes: number = DEFAULT_ROTATE_BYTES): Write {
+export function createWriter(
+  file: string,
+  rotateBytes: number | (() => number) = DEFAULT_ROTATE_BYTES,
+  options: WriterOptions = {},
+): Write {
   const backup = `${file}.1`
   const directory = dirname(file)
   const privateDirectory = isDefaultDir(directory)
+  const limit = typeof rotateBytes === "function" ? rotateBytes : () => rotateBytes
   let ready = false
 
   const prepare = () => {
@@ -112,26 +147,50 @@ export function createWriter(file: string, rotateBytes: number = DEFAULT_ROTATE_
     ready = true
   }
 
+  const report = (error: unknown): void => {
+    const code = error !== null && typeof error === "object" && "code" in error ? String((error as { code: unknown }).code) : undefined
+    try {
+      options.onError?.({ at: new Date().toISOString(), ...(code === undefined ? {} : { code }), message: String(error) })
+    } catch {
+      // Reporting an error must not raise a second one.
+    }
+  }
+
   return (record) => {
     try {
       prepare()
-      const line = JSON.stringify({ at: new Date().toISOString(), ...record }) + "\n"
+      const at = new Date().toISOString()
+      const line = JSON.stringify({ at, ...record }) + "\n"
       const size = Buffer.byteLength(line, "utf8")
       const current = existingSize(file)
+      let rotated = false
 
       // `current > 0` keeps a single oversized record from rotating an empty
       // or missing file.
-      if (rotateBytes > 0 && current > 0 && current + size > rotateBytes) {
+      const rotateAt = limit()
+      if (rotateAt > 0 && current > 0 && current + size > rotateAt) {
         try {
           // One backup: the previous copy is replaced on every rotation.
           renameSync(file, backup)
+          rotated = true
         } catch (error) {
+          report(error)
           console.error(`prompt-logger: rotation failed: ${String(error)}`)
         }
       }
 
+      const offset = rotated ? 0 : current
       appendFileSync(file, line, { mode: 0o600 })
+
+      if (options.observe !== undefined) {
+        try {
+          options.observe({ at, offset, bytes: size, rotated, record })
+        } catch {
+          // A viewer index must never break a model request.
+        }
+      }
     } catch (error) {
+      report(error)
       console.error(`prompt-logger: ${String(error)}`)
     }
   }

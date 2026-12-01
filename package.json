@@ -40,12 +40,18 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js",
       "default": "./dist/index.js"
+    },
+    "./rpc": {
+      "types": "./dist/rpc.d.ts",
+      "import": "./dist/rpc.js",
+      "default": "./dist/rpc.js"
     }
   },
   "scripts": {
     "test": "bun test",
     "typecheck": "tsc --noEmit",
     "build": "bun run scripts/build.ts",
+    "bench": "bun run scripts/bench.ts",
     "check:package": "bun run scripts/check-package.ts",
     "prepublishOnly": "bun run typecheck && bun run build && bun test && bun run check:package"
   },

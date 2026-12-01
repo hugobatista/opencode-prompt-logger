@@ -37,7 +37,7 @@ for (const [name, entry] of Object.entries(pkg.exports ?? {})) {
   if (!existsSync(join(root, file))) fail(`export ${name} points at missing ${file}`)
 }
 
-for (const file of ["dist/index.js", "dist/index.d.ts"]) {
+for (const file of ["dist/index.js", "dist/index.d.ts", "dist/rpc.js", "dist/rpc.d.ts"]) {
   if (!existsSync(join(root, file))) fail(`missing ${file}`)
 }
 
