@@ -126,11 +126,12 @@ session, the palette command does not.
 | `?`            | Help                                                         |
 | `Esc`          | Back from a record, close the panel, or return Home          |
 
-The record view is plain, sanitized text: metadata, the assembled system
-prompt, a message summary and role list, the tool names, the raw HTTP body
-pretty-printed when it is JSON, and a capped raw preview. A binary body is shown
-as metadata plus a bounded base64 preview. A record is read only when it is
-opened, so the list stays cheap even on a large store.
+The record view is sanitized text with semantic colours: metadata, the assembled
+system prompt, the message summary and role list, the tool names, and the raw
+HTTP body each have their own section tone. JSON bodies are token-highlighted
+(keys, strings, numbers, booleans, null and punctuation), and a binary body is
+shown as metadata plus a bounded base64 preview. A record is read only when it
+is opened, so the list stays cheap even on a large store.
 
 ### OpenCode Desktop
 

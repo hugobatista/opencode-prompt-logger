@@ -8,7 +8,9 @@ import {
   mergeSummaries,
   modelLabel,
   sectionsFor,
+  splitKeyValueLine,
   summaryKey,
+  tokenizeJson,
 } from "../src/view-model"
 import type { LogSummary } from "../src/log/types"
 
@@ -74,7 +76,36 @@ describe("view-model formatting", () => {
   })
 })
 
-describe("sectionsFor", () => {  test("builds the assembled sections without the full payload in the metadata", () => {
+describe("sectionsFor", () => {
+  test("tokenizes JSON without losing a byte and classifies its parts", () => {
+    const text = '{\n  "key": "value",\n  "n": -12.5,\n  "ok": true,\n  "none": null\n}'
+    const tokens = tokenizeJson(text)
+    expect(tokens.map((token) => token.text).join("")).toBe(text)
+    expect(tokens.find((token) => token.text === '"key"')?.kind).toBe("key")
+    expect(tokens.find((token) => token.text === '"value"')?.kind).toBe("string")
+    expect(tokens.find((token) => token.text === "-12.5")?.kind).toBe("number")
+    expect(tokens.find((token) => token.text === "true")?.kind).toBe("boolean")
+    expect(tokens.find((token) => token.text === "null")?.kind).toBe("null")
+  })
+
+  test("keeps escaped strings and truncated fragments intact", () => {
+    const text = `{"quote":"a \\"quoted\\" value","path":"a\\\\b"}\n[truncated]`
+    const tokens = tokenizeJson(text)
+    expect(tokens.map((token) => token.text).join("")).toBe(text)
+    expect(tokens.find((token) => token.text.includes("quoted"))?.kind).toBe("string")
+    expect(tokens.find((token) => token.text === "truncated")?.kind).toBe("plain")
+  })
+
+  test("splits a metadata line at the first colon", () => {
+    expect(splitKeyValueLine("url: https://example.com/a:b")).toEqual({
+      key: "url",
+      value: " https://example.com/a:b",
+    })
+    expect(splitKeyValueLine("no separator")).toBeNull()
+    expect(splitKeyValueLine(": leading")).toBeNull()
+  })
+
+  test("builds the assembled sections without the full payload in the metadata", () => {
     const sections = sectionsFor({
       at: entry.at,
       type: "assembled",
@@ -89,7 +120,12 @@ describe("sectionsFor", () => {  test("builds the assembled sections without the
 
     expect(sections[0]?.title).toBe("Metadata")
     expect(sections[0]?.text).toContain("sessionID: ses_1")
+    expect(sections[0]?.tone).toBe("metadata")
+    expect(sections[0]?.language).toBe("key-value")
+    expect(sections.find((section) => section.title.startsWith("System prompt"))?.tone).toBe("system")
     expect(sections.find((section) => section.title.startsWith("System prompt"))?.text).toBe("You are an agent.")
+    expect(sections.find((section) => section.title === "Messages")?.tone).toBe("messages")
+    expect(sections.find((section) => section.title === "Tools (2)")?.tone).toBe("tools")
     expect(sections.find((section) => section.title === "Messages")?.text).toContain("messages: 2")
     expect(sections.find((section) => section.title === "Tools (2)")?.text).toBe("read, write")
   })
@@ -104,6 +140,8 @@ describe("sectionsFor", () => {  test("builds the assembled sections without the
     expect(body?.text).toContain('"role": "user"')
     expect(body?.text).toContain("hello")
     expect(body?.text).not.toContain("\x1b")
+    expect(body?.tone).toBe("http-body")
+    expect(body?.language).toBe("json")
     expect(sections[0]?.text).toContain("url: https://api.example.com/v1/chat")
   })
 

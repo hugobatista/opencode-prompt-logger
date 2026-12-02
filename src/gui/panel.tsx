@@ -4,7 +4,7 @@ import { createLatest, usePanel, usePlugin, type MountedSession } from "@opencod
 import type { LogSummary } from "../log/types"
 import { CONTRACT_VERSION, type ListResponse } from "../rpc"
 import { promptLogApi } from "../rpc-client"
-import { displayText, entryLine, entryTitle, formatBytes, mergeSummaries, sectionsFor, summaryKey } from "../view-model"
+import { displayText, entryLine, entryTitle, formatBytes, mergeSummaries, sectionsFor, splitKeyValueLine, summaryKey, tokenizeJson, type Section } from "../view-model"
 
 type Props = {
   readonly session: MountedSession
@@ -33,6 +33,57 @@ function warningLabel(warning: string): string {
     default:
       return warning
   }
+}
+
+function JsonPre(props: { readonly text: string }) {
+  const tokens = createMemo(() => tokenizeJson(props.text))
+  return (
+    <pre data-slot="pl-pre" data-language="json">
+      <For each={tokens()}>{(token) => <span data-token={token.kind}>{token.text}</span>}</For>
+    </pre>
+  )
+}
+
+function KeyValuePre(props: { readonly text: string }) {
+  const lines = createMemo(() => props.text.split("\n"))
+  return (
+    <pre data-slot="pl-pre" data-language="key-value">
+      <For each={lines()}>
+        {(line, index) => {
+          const parts = splitKeyValueLine(line)
+          return (
+            <>
+              {parts === null ? (
+                line
+              ) : (
+                <>
+                  <span data-token="key">{parts.key}</span>
+                  <span data-token="punctuation">:</span>
+                  <span data-token="value">{parts.value}</span>
+                </>
+              )}
+              {index() < lines().length - 1 ? "\n" : ""}
+            </>
+          )
+        }}
+      </For>
+    </pre>
+  )
+}
+
+function SectionBody(props: { readonly section: Section }) {
+  return (
+    <Show
+      when={props.section.language === "json"}
+      fallback={
+        <Show when={props.section.language === "key-value"} fallback={<pre data-slot="pl-pre">{props.section.text}</pre>}>
+          <KeyValuePre text={props.section.text} />
+        </Show>
+      }
+    >
+      <JsonPre text={props.section.text} />
+    </Show>
+  )
 }
 
 /**
@@ -581,10 +632,10 @@ export function LogPanel(props: Props) {
           </Show>
           <For each={detailSections()}>
             {(section) => (
-              <>
+              <section data-slot="pl-section" data-tone={section.tone ?? "metadata"}>
                 <div data-slot="pl-section-title">{section.title}</div>
-                <pre data-slot="pl-pre">{section.text}</pre>
-              </>
+                <SectionBody section={section} />
+              </section>
             )}
           </For>
           <Show when={detail.latest?.truncated === true}>

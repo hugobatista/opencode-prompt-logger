@@ -6,10 +6,11 @@ import type { LogSummary } from "../log/types"
 import { promptLogApi } from "../rpc-client"
 import { CONTRACT_VERSION, type ListResponse, type StatusResponse } from "../rpc"
 import type { SettingsOverrides } from "../settings"
-import { DETAIL_PAGE, displayText, entryLine, entryTitle, fitText, formatBytes, mergeSummaries, sectionsFor, summaryKey } from "../view-model"
+import { detailLinesForSections, type DetailToken } from "../detail-lines"
+import { DETAIL_PAGE, displayText, entryLine, entryTitle, fitText, formatBytes, mergeSummaries, sectionsFor, summaryKey, type Section, type SectionTone } from "../view-model"
 
 type Scroller = { scrollChildIntoView?: ((id: string) => void) | undefined }
-type Detail = { readonly entry: LogSummary; readonly sections: readonly { title: string; text: string }[] }
+type Detail = { readonly entry: LogSummary; readonly sections: readonly Section[] }
 type ListMode = "reset" | "refresh" | "more"
 type Source = "current" | "backup"
 type Scope = "session" | "all"
@@ -334,13 +335,7 @@ export function LogView(props: {
   const detailLines = createMemo(() => {
     const current = detail()
     if (current === undefined) return []
-    const lines: string[] = []
-    for (const section of current.sections) {
-      lines.push(`== ${section.title} ==`)
-      lines.push(...section.text.split("\n"))
-      lines.push("")
-    }
-    return lines
+    return detailLinesForSections(current.sections)
   })
 
   const detailPage = createMemo(() => detailLines().slice(detailOffset(), detailOffset() + DETAIL_PAGE))
@@ -797,6 +792,45 @@ export function LogView(props: {
     }
   }
 
+  const sectionColor = (tone: SectionTone | undefined): RGBA => {
+    switch (tone) {
+      case "metadata":
+        return props.ctx.theme.text.muted
+      case "system":
+        return props.ctx.theme.text.feedback.info.base
+      case "messages":
+        return props.ctx.theme.text.feedback.success.base
+      case "tools":
+        return props.ctx.theme.text.feedback.warning.base
+      case "http-meta":
+      case "http-body":
+        return props.ctx.theme.text.action.primary.base
+      case "warning":
+        return props.ctx.theme.text.feedback.warning.base
+      default:
+        return props.ctx.theme.text.base
+    }
+  }
+
+  const tokenColor = (token: DetailToken | undefined, fallback: RGBA): RGBA => {
+    switch (token) {
+      case "key":
+        return props.ctx.theme.syntax.variable
+      case "string":
+        return props.ctx.theme.syntax.string
+      case "number":
+        return props.ctx.theme.syntax.number
+      case "boolean":
+        return props.ctx.theme.syntax.keyword
+      case "null":
+        return props.ctx.theme.syntax.comment
+      case "punctuation":
+        return props.ctx.theme.syntax.punctuation
+      default:
+        return fallback
+    }
+  }
+
   return (
     <box flexDirection="column" paddingLeft={1} paddingRight={1}>
       <Show
@@ -874,7 +908,20 @@ export function LogView(props: {
                 <Show when={detailLoading()}>
                   <text fg={color("muted")}>loading the record…</text>
                 </Show>
-                <For each={detailPage()}>{(line) => <text fg={color("base")}>{line}</text>}</For>
+                <For each={detailPage()}>
+                  {(line) => {
+                    const lineColor = line.tone === undefined ? color("base") : sectionColor(line.tone)
+                    return (
+                      <text fg={lineColor} attributes={line.bold === true ? TextAttributes.BOLD : undefined}>
+                        <For each={line.segments}>
+                          {(segment) => (
+                            <span {...({ fg: tokenColor(segment.token, lineColor) } as {})}>{segment.text}</span>
+                          )}
+                        </For>
+                      </text>
+                    )
+                  }}
+                </For>
                 <text fg={color("muted")}>{""}</text>
                 <text fg={color("muted")}>
                   {detailOffset() + 1}–{Math.min(detailOffset() + DETAIL_PAGE, detailLines().length)} of{" "}

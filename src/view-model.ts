@@ -10,10 +10,117 @@ export const DETAIL_PAGE = 30
 /** Bytes of one section shown before the user asks for more. */
 export const PREVIEW_LIMIT = 16 * 1024
 
+export type SectionTone =
+  | "metadata"
+  | "system"
+  | "messages"
+  | "tools"
+  | "http-meta"
+  | "http-body"
+  | "warning"
+
+export type SectionLanguage = "text" | "json" | "key-value"
+
 export type Section = {
   readonly title: string
   readonly text: string
+  readonly tone?: SectionTone
+  readonly language?: SectionLanguage
 }
+
+export type JsonTokenKind = "key" | "string" | "number" | "boolean" | "null" | "punctuation" | "plain"
+
+export type JsonToken = {
+  readonly text: string
+  readonly kind: JsonTokenKind
+}
+
+/** Split a metadata line into its key and the part after the first colon. */
+export function splitKeyValueLine(line: string): { key: string; value: string } | null {
+  const at = line.indexOf(":")
+  if (at <= 0) return null
+  return { key: line.slice(0, at), value: line.slice(at + 1) }
+}
+
+/**
+ * Best-effort JSON tokenizer. It deliberately does not require the whole text
+ * to parse: a record can be capped with `[truncated]`, and a body can be a
+ * fragment. Every input character is preserved, only its kind is classified.
+ */
+export function tokenizeJson(text: string): JsonToken[] {
+  const tokens: JsonToken[] = []
+  const push = (value: string, kind: JsonTokenKind): void => {
+    if (value === "") return
+    const previous = tokens.at(-1)
+    if (previous !== undefined && previous.kind === kind) {
+      tokens[tokens.length - 1] = { text: previous.text + value, kind }
+      return
+    }
+    tokens.push({ text: value, kind })
+  }
+
+  let index = 0
+  while (index < text.length) {
+    const char = text[index] as string
+    if (char === " " || char === "\t" || char === "\n" || char === "\r") {
+      let end = index + 1
+      while (end < text.length && /[ \t\n\r]/.test(text[end] as string)) end += 1
+      push(text.slice(index, end), "plain")
+      index = end
+      continue
+    }
+    if (char === '"') {
+      let end = index + 1
+      while (end < text.length) {
+        if (text[end] === "\\") {
+          end += 2
+          continue
+        }
+        end += 1
+        if (text[end - 1] === '"') break
+      }
+      let lookahead = end
+      while (lookahead < text.length && /[ \t\n\r]/.test(text[lookahead] as string)) lookahead += 1
+      push(text.slice(index, end), text[lookahead] === ":" ? "key" : "string")
+      index = end
+      continue
+    }
+    if (char === "-" || (char >= "0" && char <= "9")) {
+      let end = index + 1
+      while (end < text.length && /[0-9.eE+-]/.test(text[end] as string)) end += 1
+      push(text.slice(index, end), "number")
+      index = end
+      continue
+    }
+    if (text.startsWith("true", index) || text.startsWith("false", index)) {
+      const value = text.startsWith("true", index) ? "true" : "false"
+      push(value, "boolean")
+      index += value.length
+      continue
+    }
+    if (text.startsWith("null", index)) {
+      push("null", "null")
+      index += 4
+      continue
+    }
+    if ("{}[],:".includes(char)) {
+      push(char, "punctuation")
+      index += 1
+      continue
+    }
+    let end = index + 1
+    while (end < text.length) {
+      const next = text[end] as string
+      if (next === '"' || next === "-" || (next >= "0" && next <= "9")) break
+      if ("{}[],:".includes(next) || next === " " || next === "\t" || next === "\n" || next === "\r") break
+      end += 1
+    }
+    push(text.slice(index, end), "plain")
+    index = end
+  }
+  return tokens
+}
+
 
 const encoder = new TextEncoder()
 
@@ -151,11 +258,23 @@ function textOf(value: unknown): string | null {
   return null
 }
 
-function section(title: string, value: unknown, limit: number): Section | null {
+function section(
+  title: string,
+  value: unknown,
+  limit: number,
+  tone: SectionTone,
+  language?: SectionLanguage,
+): Section | null {
   if (value === undefined || value === null) return null
-  const text = typeof value === "string" ? value : JSON.stringify(value, null, 2)
+  const isText = typeof value === "string"
+  const text = isText ? value : JSON.stringify(value, null, 2)
   if (text === undefined) return null
-  return { title: `${title} (${formatBytes(byteLength(text))})`, text: sanitizeTerminal(text, limit) }
+  return {
+    title: `${title} (${formatBytes(byteLength(text))})`,
+    text: sanitizeTerminal(text, limit),
+    tone,
+    language: language ?? (isText ? "text" : "json"),
+  }
 }
 
 /**
@@ -177,39 +296,60 @@ function httpSections(value: unknown, limit: number, title = "HTTP body"): Secti
   if (http.bodyTruncated === true || http.truncated === true) meta.push("the body was capped while capturing")
 
   const sections: Section[] = []
-  if (meta.length > 0) sections.push({ title: `${title} metadata`, text: sanitizeTerminal(meta.join("\n"), limit) })
+  if (meta.length > 0) {
+    sections.push({
+      title: `${title} metadata`,
+      text: sanitizeTerminal(meta.join("\n"), limit),
+      tone: "http-meta",
+      language: "key-value",
+    })
+  }
 
   if (typeof http.body === "string") {
     let pretty = http.body
+    let language: SectionLanguage = "text"
     try {
       pretty = JSON.stringify(JSON.parse(http.body), null, 2)
+      language = "json"
     } catch {
       // Not JSON: show the raw text, still capped and sanitized.
     }
-    sections.push({ title: `${title} (${formatBytes(byteLength(pretty))})`, text: sanitizeTerminal(pretty, limit) })
+    sections.push({
+      title: `${title} (${formatBytes(byteLength(pretty))})`,
+      text: sanitizeTerminal(pretty, limit),
+      tone: "http-body",
+      language,
+    })
   } else if (typeof http.bodyBase64 === "string") {
     const preview = http.bodyBase64.slice(0, Math.min(2048, limit))
     const suffix = http.bodyBase64.length > preview.length ? "\n… [base64 preview truncated]" : ""
     sections.push({
       title: `${title} (binary)`,
       text: sanitizeTerminal(`binary body\n${preview}${suffix}`, limit),
+      tone: "http-body",
+      language: "text",
     })
   } else if (http.bodyUnavailable === true) {
-    sections.push({ title: `${title} (unavailable)`, text: "the body blob is missing from the log" })
+    sections.push({
+      title: `${title} (unavailable)`,
+      text: "the body blob is missing from the log",
+      tone: "warning",
+      language: "text",
+    })
   }
 
   return sections
 }
 
 /**
- * Structured sections for one record. The prompt and the body are shown as
- * plain, sanitized text: a log line can contain ANSI escapes and control
- * characters, and this is the only place both viewers render it.
+ * Structured sections for one record. The text is sanitized before it leaves
+ * this module; the tone and language only describe how the renderers paint it.
+ * JSON and key/value bodies are tokenized by the caller.
  */
 export function sectionsFor(record: unknown, limit = PREVIEW_LIMIT): Section[] {
   const object = asObject(record)
   if (object === null) {
-    return [{ title: "Record", text: sanitizeTerminal(String(record), limit) }]
+    return [{ title: "Record", text: sanitizeTerminal(String(record), limit), tone: "warning", language: "text" }]
   }
 
   const meta: string[] = []
@@ -234,11 +374,13 @@ export function sectionsFor(record: unknown, limit = PREVIEW_LIMIT): Section[] {
     meta.push(http.bodyUnavailable === true ? "http body: missing blob" : `http body: captured (${encoding}${size})`)
   }
 
-  const sections: Section[] = [{ title: "Metadata", text: sanitizeTerminal(meta.join("\n") || "—", limit) }]
+  const sections: Section[] = [
+    { title: "Metadata", text: sanitizeTerminal(meta.join("\n") || "—", limit), tone: "metadata", language: "key-value" },
+  ]
 
   if (object.type === "assembled") {
     const system = textOf(object.system)
-    const systemSection = section("System prompt", system, limit)
+    const systemSection = section("System prompt", system, limit, "system", "text")
     if (systemSection !== null) sections.push(systemSection)
 
     if (Array.isArray(object.messages)) {
@@ -252,20 +394,30 @@ export function sectionsFor(record: unknown, limit = PREVIEW_LIMIT): Section[] {
         ...roles.slice(0, 40).map((role, index) => `${index + 1}. ${role}`),
       ]
       if (object.messages.length > 40) summary.push(`… ${object.messages.length - 40} more`)
-      sections.push({ title: "Messages", text: sanitizeTerminal(summary.join("\n"), limit) })
-      const raw = section("Messages (raw preview)", object.messages, limit)
+      sections.push({
+        title: "Messages",
+        text: sanitizeTerminal(summary.join("\n"), limit),
+        tone: "messages",
+        language: "text",
+      })
+      const raw = section("Messages (raw preview)", object.messages, limit, "messages", "json")
       if (raw !== null) sections.push(raw)
     }
 
     if (Array.isArray(object.tools)) {
       const tools = object.tools.filter((tool): tool is string => typeof tool === "string")
-      sections.push({ title: `Tools (${tools.length})`, text: sanitizeTerminal(tools.join(", ") || "none", limit) })
+      sections.push({
+        title: `Tools (${tools.length})`,
+        text: sanitizeTerminal(tools.join(", ") || "none", limit),
+        tone: "tools",
+        language: "text",
+      })
     }
     if (object.http !== undefined) sections.push(...httpSections(object.http, limit, "HTTP request"))
   } else if (object.type === "http") {
     sections.push(...httpSections(object, limit))
   } else {
-    const raw = section("Record", record, limit)
+    const raw = section("Record", record, limit, "metadata", "json")
     if (raw !== null) sections.push(raw)
   }
 
