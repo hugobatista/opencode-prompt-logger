@@ -4,7 +4,7 @@ import type { IndexState, LogSource, LogSummary } from "./log/types"
 import type { SearchMatch } from "./log/read"
 import type { TruncateTarget } from "./log/maintain"
 
-export const CONTRACT_VERSION = 1
+export const CONTRACT_VERSION = 2
 
 export type FileStatusView = {
   readonly path: string
