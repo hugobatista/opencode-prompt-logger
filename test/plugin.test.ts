@@ -211,7 +211,7 @@ describe("prompt-logger plugin", () => {
 
   test("writes the raw provider body", async () => {
     const file = join(ROOT, "http.ndjson")
-    const harness = await createHarness({ file })
+    const harness = await createHarness({ file, http: true })
 
     await harness.run("http.request", {
       kind: "primary",
@@ -268,7 +268,7 @@ describe("prompt-logger plugin", () => {
 
   test("turns the HTTP body on at runtime", async () => {
     const file = join(ROOT, "http-override.ndjson")
-    const harness = await createHarness({ file, http: false })
+    const harness = await createHarness({ file })
     const event: Event = {
       kind: "primary",
       sessionID: "ses_1",
@@ -305,7 +305,7 @@ describe("prompt-logger plugin", () => {
 
   test("serves the viewer rpc over the written log", async () => {
     const file = join(ROOT, "viewer.ndjson")
-    const harness = await createHarness({ file })
+    const harness = await createHarness({ file, http: true })
     await harness.run("context", contextEvent("ses_1"))
     await harness.run("http.request", {
       kind: "primary",

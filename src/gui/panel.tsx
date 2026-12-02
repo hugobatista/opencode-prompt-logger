@@ -4,7 +4,7 @@ import { createLatest, usePanel, usePlugin, type MountedSession } from "@opencod
 import type { LogSummary } from "../log/types"
 import { CONTRACT_VERSION, type ListResponse } from "../rpc"
 import { promptLogApi } from "../rpc-client"
-import { displayText, entryLine, entryTitle, formatBytes, mergeSummaries, sectionsFor, splitKeyValueLine, summaryKey, tokenizeJson, type Section } from "../view-model"
+import { PREVIEW_LIMIT, displayText, entryLine, entryTitle, formatBytes, mergeSummaries, sectionsFor, splitKeyValueLine, summaryKey, tokenizeJson, type Section } from "../view-model"
 
 type Props = {
   readonly session: MountedSession
@@ -473,7 +473,9 @@ export function LogPanel(props: Props) {
         },
       ]
     }
-    return sectionsFor(latest.record)
+    return sectionsFor(latest.record, PREVIEW_LIMIT, {
+      httpEnabled: status.latest?.settings.http.value,
+    })
   })
 
   return (

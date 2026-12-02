@@ -277,7 +277,7 @@ export function LogSettings() {
         <ctx.ui.SettingsRow
           id="http"
           title="Log HTTP bodies"
-          description={`Stores the exact bytes the provider received and links them to the assembled request. Gzip, deflate, brotli and binary bodies are preserved and decoded only when opened. This is usually the largest part of the store. Origin: ${
+          description={`Stores the exact bytes the provider received and links them to the assembled request. Gzip, deflate, brotli and binary bodies are preserved and decoded only when opened. Off by default; this is usually the largest part of the store. Origin: ${
             current()?.settings.http.origin ?? "…"
           }.`}
         >

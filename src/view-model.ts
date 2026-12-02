@@ -28,6 +28,11 @@ export type Section = {
   readonly language?: SectionLanguage
 }
 
+export type SectionsOptions = {
+  /** False when HTTP body capture is disabled; adds an explanatory hint. */
+  readonly httpEnabled?: boolean
+}
+
 export type JsonTokenKind = "key" | "string" | "number" | "boolean" | "null" | "punctuation" | "plain"
 
 export type JsonToken = {
@@ -346,7 +351,11 @@ function httpSections(value: unknown, limit: number, title = "HTTP body"): Secti
  * this module; the tone and language only describe how the renderers paint it.
  * JSON and key/value bodies are tokenized by the caller.
  */
-export function sectionsFor(record: unknown, limit = PREVIEW_LIMIT): Section[] {
+export function sectionsFor(
+  record: unknown,
+  limit = PREVIEW_LIMIT,
+  options: SectionsOptions = {},
+): Section[] {
   const object = asObject(record)
   if (object === null) {
     return [{ title: "Record", text: sanitizeTerminal(String(record), limit), tone: "warning", language: "text" }]
@@ -413,7 +422,18 @@ export function sectionsFor(record: unknown, limit = PREVIEW_LIMIT): Section[] {
         language: "text",
       })
     }
-    if (object.http !== undefined) sections.push(...httpSections(object.http, limit, "HTTP request"))
+    if (object.http !== undefined) {
+      sections.push(...httpSections(object.http, limit, "HTTP request"))
+    } else if (options.httpEnabled === false) {
+      sections.push({
+        title: "HTTP body (not captured)",
+        text:
+          'HTTP body logging is disabled, so the provider bytes for this request are not in the store. ' +
+          'Enable "Log HTTP bodies" in the Prompt logger settings and repeat the request to capture them.',
+        tone: "warning",
+        language: "text",
+      })
+    }
   } else if (object.type === "http") {
     sections.push(...httpSections(object, limit))
   } else {

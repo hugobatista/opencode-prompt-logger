@@ -31,7 +31,8 @@ show what the model actually received:
   model parameters, and the message layout the API sees.
 
 Both matter when you are debugging a prompt, estimating context size, or
-diffing two runs that behaved differently. This plugin records both, per model
+diffing two runs that behaved differently. This plugin records the assembled
+request by default and, when `http` is enabled, the raw body as well — per model
 request, in a store you can inspect directly — and exposes the same records in a
 terminal panel and in OpenCode Desktop, so you do not have to leave the session
 to inspect the request that produced it.
@@ -42,10 +43,11 @@ to inspect the request that produced it.
   including tool-driven continuations), `compaction`, `generate`, and `title`,
   and writes one request record per call with `system`, `messages`, `model`,
   `sessionID`, and the names of the available `tools`.
-- Registers `ctx.session.hook("http.request", …)` and keeps the raw request body
-  as the bytes that went on the wire. Bodies are one-shot streams, so the plugin
-  reads a clone and leaves the original untouched. A gzip/brotli/deflate body is
-  decompressed only when the viewer opens it; the stored blob stays lossless.
+- Registers `ctx.session.hook("http.request", …)` and, when the `http` option is
+  enabled, keeps the raw request body as the bytes that went on the wire. Bodies
+  are one-shot streams, so the plugin reads a clone and leaves the original
+  untouched. A gzip/brotli/deflate body is decompressed only when the viewer
+  opens it; the stored blob stays lossless.
 - Uses the **v2 per-session store** by default: `sessions/<id>/systems.ndjson`,
   `messages.ndjson`, `requests.ndjson`, and content-addressed
   `bodies/<sha256>.bin`. Messages and system prompts are hashed and written once
@@ -172,7 +174,8 @@ Every record is plain, **unredacted** JSON. A log contains:
   environment details, and skill instructions;
 - the whole message history, which usually carries file contents, command
   output, and other tool results;
-- the raw request body sent to the provider, including the tool schemas;
+- the raw request body sent to the provider, including the tool schemas, when
+  HTTP capture is enabled (it is off by default);
 - session, agent, model, and URL identifiers.
 
 Logging prompts is a **troubleshooting tool**, not a permanent feature. Use it
@@ -243,8 +246,9 @@ With `"file": "…/prompts.ndjson"`, the plugin keeps the single-file format. It
 rotates at 256 MiB by default: the current file becomes `<file>.1` and logging
 continues in a fresh file. Only one backup is kept, so the plugin uses roughly
 twice `rotateBytes`. This format repeats the whole history in every `assembled`
-record and writes a second `http` record per request, so it grows faster than
-v2. The measured values below come from that format:
+record and, when HTTP capture is enabled, writes a second `http` record per
+request, so it grows faster than v2. The measured values below come from that
+format:
 
 | Measurement     | Value                                     |
 | --------------- | ----------------------------------------- |
@@ -335,8 +339,9 @@ Remove-Item $LOG, "$LOG.1" -ErrorAction SilentlyContinue
 - Turn logging off from the viewer settings (`c` in the TUI, **Prompt logger**
   in Desktop) or set `"enabled": false` when the investigation is over.
   Cheapest fix, and nothing else is written.
-- Set `"http": false` to drop the raw bodies: in v2 they are usually the largest
-  part of the store; in v1 the `http` record roughly doubles each request.
+- Leave HTTP bodies off (the default). Enable `"http": true` only while you
+  need the exact provider bytes: in v2 they are usually the largest part of the
+  store; in v1 the `http` record roughly doubles each request.
 - Lower `retention.maxTotalBytes`, `maxAgeDays` or `maxSessions`.
 - Point `directory` (or the legacy `file`) at a volume with room, not at a
   small or memory-backed one.
@@ -421,6 +426,7 @@ Desktop reads its GUI from the background server that loads
       "options": {
         "enabled": true,
         "directory": "/home/me/.local/state/opencode/prompt-logger",
+        // Opt in to the exact provider bytes; off by default.
         "http": true,
         "rotateBytes": 268435456,
         "retention": { "maxAgeDays": 30, "maxSessions": 200 }
@@ -435,7 +441,7 @@ Desktop reads its GUI from the background server that loads
 | `enabled`     | boolean               | `true`                | `false` means no writes and no files. The viewer RPC stays active, so an existing store can still be inspected and logging turned back on.       |
 | `directory`   | string                | OS state directory    | v2 store root. One directory per session, with deduplicated messages and body blobs. A relative path is resolved against the project directory. |
 | `file`        | string                | —                     | Legacy v1 NDJSON destination. Setting it (without `directory`) selects the single-file format instead of v2.                                     |
-| `http`        | boolean               | `true`                | Keep the raw provider body. `false` records only assembled requests.                                                                            |
+| `http`        | boolean               | `false`               | Opt in to the raw provider body. `true` stores the exact bytes and links them to the assembled request; `false` records assembled requests only.  |
 | `rotateBytes` | number or false       | `268435456` (256 MiB) | v1: rotation point, with one `<file>.1` backup. v2: total retention budget unless `retention.maxTotalBytes` overrides it. `false` disables it.   |
 | `retention`   | object                | see below             | v2 only: `maxTotalBytes` (number or `false`), `maxAgeDays` (30), `maxSessions` (200).                                                           |
 | `maintenance` | boolean               | `true`                | Allow the viewer to delete sessions or truncate/rotate. `false` makes those actions read-only; `enabled` and `http` can still be changed.         |
@@ -455,6 +461,11 @@ The legacy v1 file lives inside that root as `prompts.ndjson` by default. If
 > the v2 store; an existing `file` option keeps the v1 file, so an older setup
 > continues to work unchanged. Set `file` to keep v1, or move to `directory` to
 > get deduplication, body blobs and retention.
+
+> **HTTP bodies are opt-in.** A configuration that does not set `http` records
+> assembled requests only. Set `"http": true` (or use the viewer switch) to keep
+> the exact provider bytes. Existing stores and explicit `http` values are
+> unchanged.
 
 ### Runtime overrides
 
@@ -829,10 +840,11 @@ After configuring, restart OpenCode and check:
 2. Send one prompt to the agent.
 3. With `$ROOT` set as in [Monitor](#monitor), a session directory appears
    under `$ROOT/sessions`; `tail -1 "$ROOT"/sessions/*/requests.ndjson | jq .type`
-   prints `assembled`, and the same file has a linked `http` line when the HTTP
-   hook ran.
-4. With `"http": false`, no `type: "http"` line appears and the list row has no
-   body marker.
+   prints `assembled`, and the same file has a linked `http` line when HTTP
+   capture is enabled.
+4. With the default (`"http"` unset), no `type: "http"` line appears and the
+   list row has no body marker; the request detail says that body logging is
+   disabled. With `"http": true`, both appear.
 5. With `"enabled": false`, no new session directory or line appears after
    another prompt; `opencode plugin list` still lists the plugin.
 6. With a small `"retention": { "maxTotalBytes": … }` or `maxSessions`, old

@@ -7,7 +7,7 @@ import { promptLogApi } from "../rpc-client"
 import { CONTRACT_VERSION, type ListResponse, type StatusResponse } from "../rpc"
 import type { SettingsOverrides } from "../settings"
 import { detailLinesForSections, type DetailToken } from "../detail-lines"
-import { DETAIL_PAGE, displayText, entryLine, entryTitle, fitText, formatBytes, mergeSummaries, sectionsFor, summaryKey, type Section, type SectionTone } from "../view-model"
+import { DETAIL_PAGE, PREVIEW_LIMIT, displayText, entryLine, entryTitle, fitText, formatBytes, mergeSummaries, sectionsFor, summaryKey, type Section, type SectionTone } from "../view-model"
 
 type Scroller = { scrollChildIntoView?: ((id: string) => void) | undefined }
 type Detail = { readonly entry: LogSummary; readonly sections: readonly Section[] }
@@ -317,7 +317,9 @@ export function LogView(props: {
                   (result.parseError ? "the line is not valid JSON" : "the record could not be read"),
               },
             ]
-          : sectionsFor(result.record)
+          : sectionsFor(result.record, PREVIEW_LIMIT, {
+              httpEnabled: status()?.settings.http.value,
+            })
       setDetail({ entry, sections })
       setDetailOffset(0)
     } catch (cause) {

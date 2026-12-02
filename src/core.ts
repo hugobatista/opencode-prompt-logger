@@ -25,7 +25,11 @@ export type Options = {
     maxAgeDays?: number
     maxSessions?: number
   }
-  /** Log the raw HTTP body of every model request. Assembled requests are separate. */
+  /**
+   * Opt in to the raw HTTP body of every model request. Off by default: the
+   * assembled request is recorded regardless, and bodies are usually the
+   * largest part of the store.
+   */
   http?: boolean
   /** Turn logging off: no writes, no output file. The viewer RPC stays active. */
   enabled?: boolean
@@ -86,7 +90,7 @@ export function isEnabled(options: Options): boolean {
 }
 
 export function shouldLogHttp(options: Options): boolean {
-  return options.http !== false
+  return options.http === true
 }
 
 /** Rotation point in bytes. `0` means one file that grows without a limit. */

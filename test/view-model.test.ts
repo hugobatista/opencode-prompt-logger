@@ -168,6 +168,26 @@ describe("sectionsFor", () => {
     expect(sections.some((section) => section.title.startsWith("HTTP request ("))).toBe(true)
   })
 
+  test("hints when HTTP bodies are disabled", () => {
+    const record = { type: "assembled", system: [], messages: [], tools: [] }
+    const hint = (enabled: boolean | undefined) =>
+      sectionsFor(record, undefined, { httpEnabled: enabled }).find(
+        (section) => section.title === "HTTP body (not captured)",
+      )
+
+    expect(hint(false)?.tone).toBe("warning")
+    expect(hint(false)?.text).toContain("Log HTTP bodies")
+    expect(hint(true)).toBeUndefined()
+    expect(hint(undefined)).toBeUndefined()
+    expect(
+      sectionsFor(
+        { ...record, http: { url: "https://api.example.com", body: "{}", bodyEncoding: "identity" } },
+        undefined,
+        { httpEnabled: false },
+      ).some((section) => section.title === "HTTP body (not captured)"),
+    ).toBe(false)
+  })
+
   test("caps a large section", () => {
     const sections = sectionsFor({ type: "assembled", system: [{ type: "text", text: "x".repeat(1000) }] }, 100)
     const system = sections.find((section) => section.title.startsWith("System prompt"))

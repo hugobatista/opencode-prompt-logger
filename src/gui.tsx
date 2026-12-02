@@ -124,7 +124,7 @@ export default Plugin.define({
           {
             id: "http",
             title: "Log HTTP bodies",
-            description: "Capture the raw request bytes sent to the provider",
+            description: "Capture the raw request bytes sent to the provider (off by default)",
             keywords: "http body request gzip provider",
           },
           {

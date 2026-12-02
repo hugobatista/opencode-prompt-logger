@@ -85,8 +85,8 @@ describe("options", () => {
     expect(resolveFile({ file: "~/prompts.ndjson" })).toBe(join(homedir(), "prompts.ndjson"))
   })
 
-  test("logs HTTP bodies unless explicitly disabled", () => {
-    expect(shouldLogHttp({})).toBe(true)
+  test("logs HTTP bodies only when explicitly enabled", () => {
+    expect(shouldLogHttp({})).toBe(false)
     expect(shouldLogHttp({ http: true })).toBe(true)
     expect(shouldLogHttp({ http: false })).toBe(false)
   })

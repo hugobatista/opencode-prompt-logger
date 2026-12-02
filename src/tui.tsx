@@ -55,7 +55,7 @@ export default Plugin.define({
           {
             id: "prompt-logger.open",
             title: "Prompt log",
-            description: "Inspect the assembled prompt and the raw request body",
+            description: "Inspect the assembled prompt and, when enabled, the raw request body",
             group: "Prompt logger",
             bind: false,
             palette: true,
