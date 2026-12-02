@@ -1,0 +1,988 @@
+import { createHash, randomUUID } from "node:crypto"
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs"
+import { join } from "node:path"
+import type { AssembledEvent, HttpEvent } from "../core"
+import { captureBody, decodeStoredBody, type BodyEncoding } from "./body"
+import { MAX_RECORD_BYTES, clampInteger, clampPage, normalizeSource } from "./limits"
+import { hardenDirectory, hardenFile, inspectPath } from "./paths"
+import { modelRef } from "./summary"
+import type { LogFilters, LogSummary, ModelRef } from "./types"
+
+const V2 = 2
+const SESSION_DIR = "sessions"
+const MESSAGES_FILE = "messages.ndjson"
+const SYSTEMS_FILE = "systems.ndjson"
+const REQUESTS_FILE = "requests.ndjson"
+const BODIES_DIR = "bodies"
+
+export type V2Retention = {
+  readonly maxTotalBytes: number
+  readonly maxAgeDays: number
+  readonly maxSessions: number
+}
+
+/** The v2 retention budget, with the v1 rotation option as the total cap. */
+export function resolveRetention(
+  options: {
+    readonly rotateBytes?: number | false
+    readonly retention?: {
+      readonly maxTotalBytes?: number | false
+      readonly maxAgeDays?: number
+      readonly maxSessions?: number
+    }
+  },
+  effectiveRotateBytes: number,
+): V2Retention {
+  const configured = options.retention?.maxTotalBytes
+  const maxTotalBytes =
+    configured === false
+      ? Number.POSITIVE_INFINITY
+      : typeof configured === "number"
+        ? configured
+        : effectiveRotateBytes > 0
+          ? effectiveRotateBytes
+          : Number.POSITIVE_INFINITY
+  const maxAgeDays = options.retention?.maxAgeDays ?? 30
+  const maxSessions = options.retention?.maxSessions ?? 200
+  return {
+    maxTotalBytes,
+    maxAgeDays: Number.isFinite(maxAgeDays) && maxAgeDays > 0 ? maxAgeDays : 0,
+    maxSessions: Number.isFinite(maxSessions) && maxSessions > 0 ? Math.floor(maxSessions) : 0,
+  }
+}
+
+type V2AssembledLine = {
+  readonly v: number
+  readonly type: "assembled"
+  readonly requestID: string
+  readonly at: string
+  readonly kind: string
+  readonly sessionID: string
+  readonly agent?: string
+  readonly model?: unknown
+  readonly systemHash: string
+  readonly messageHashes: readonly string[]
+  readonly tools: readonly string[]
+  readonly messages: number
+  readonly bytes: number
+}
+
+type V2HttpLine = {
+  readonly v: number
+  readonly type: "http"
+  readonly requestID: string
+  readonly at: string
+  readonly kind: string
+  readonly sessionID: string
+  readonly agent?: string
+  readonly model?: unknown
+  readonly url: string
+  readonly bodyHash: string
+  readonly bodyEncoding: BodyEncoding
+  readonly contentType?: string | null
+  readonly bodyBytes: number
+  readonly decodedBytes?: number | null
+  readonly truncated?: true
+  readonly bytes: number
+}
+
+type V2Entry = {
+  readonly key: string
+  readonly cursor: string
+  readonly sessionDir: string
+  readonly sessionID: string
+  readonly requestID: string
+  at: string
+  kind: string
+  type: "assembled" | "http"
+  agent: string | null
+  model: ModelRef | null
+  bytes: number
+  messages: number | null
+  hasBody: boolean
+  bodyBytes: number | null
+  assembled: V2AssembledLine | null
+  http: V2HttpLine | null
+}
+
+type SessionCache = {
+  readonly dir: string
+  readonly file: string
+  size: number
+  entries: Map<string, V2Entry>
+}
+
+type Cache = {
+  readonly root: string
+  sessions: Map<string, SessionCache>
+  byKey: Map<string, V2Entry>
+  sorted: V2Entry[]
+  requestBytes: number
+  lastScanMs: number
+  error: string | null
+}
+
+const caches = new Map<string, Cache>()
+const readCaches = new Map<string, MapCache>()
+
+type MapCache = {
+  readonly systemsFile: string
+  readonly messagesFile: string
+  systemsSize: number
+  messagesSize: number
+  systems: Map<string, unknown> | null
+  messages: Map<string, unknown> | null
+}
+
+function sha256(value: string | Buffer): string {
+  return createHash("sha256").update(value).digest("hex")
+}
+
+function safeDirName(sessionID: string): string {
+  const safe = sessionID.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 80)
+  const suffix = sha256(sessionID).slice(0, 16)
+  return `${safe === "" || safe === "." || safe === ".." ? "session" : safe}-${suffix}`
+}
+
+function sessionsRoot(root: string): string {
+  return join(root, SESSION_DIR)
+}
+
+function sessionDir(root: string, sessionDirName: string): string {
+  return join(sessionsRoot(root), sessionDirName)
+}
+
+function line(value: unknown): string {
+  return `${JSON.stringify(value)}\n`
+}
+
+function hashSet(file: string): Set<string> {
+  try {
+    const text = readFileSync(file, "utf8")
+    const set = new Set<string>()
+    for (const entry of text.split("\n")) {
+      const match = /^\{"v":2,"hash":"([^"]+)"/.exec(entry)
+      if (match?.[1] !== undefined) set.add(match[1])
+    }
+    return set
+  } catch {
+    return new Set()
+  }
+}
+
+function appendLines(file: string, lines: readonly string[]): void {
+  if (lines.length === 0) return
+  appendFileSync(file, lines.join("\n") + "\n", { mode: 0o600 })
+  hardenFile(file)
+}
+
+function ensureSessionRoot(root: string): string {
+  const dir = sessionsRoot(root)
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  hardenDirectory(dir)
+  return dir
+}
+
+function ensureSessionDir(root: string, sessionID: string): string {
+  ensureSessionRoot(root)
+  const dir = join(sessionsRoot(root), safeDirName(sessionID))
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  hardenDirectory(dir)
+  return dir
+}
+
+type SessionWriter = {
+  readonly dir: string
+  readonly requestsFile: string
+  readonly systemsFile: string
+  readonly messagesFile: string
+  readonly bodiesDir: string
+  knownSystems: Set<string> | null
+  knownMessages: Set<string> | null
+  readonly pending: Map<string, string[]>
+}
+
+export type V2Writer = {
+  readonly writeAssembled: (kind: string, event: AssembledEvent) => void
+  readonly writeHttp: (event: HttpEvent) => Promise<void>
+  readonly active: Set<string>
+}
+
+export type V2WriterOptions = {
+  readonly onWrite?: (written: { readonly at: string }) => void
+  readonly onError?: (error: unknown) => void
+}
+
+/** The HTTP kind an assembled kind belongs to. */
+function httpKind(kind: string): string {
+  return kind === "context" ? "primary" : kind
+}
+
+export function createV2Writer(root: string, options: V2WriterOptions = {}): V2Writer {
+  const sessions = new Map<string, SessionWriter>()
+  const active = new Set<string>()
+
+  const fail = (error: unknown): void => {
+    try {
+      options.onError?.(error)
+    } catch {
+      // Reporting an error must not raise another one.
+    }
+  }
+
+  const session = (sessionID: string): SessionWriter => {
+    const existing = sessions.get(sessionID)
+    if (existing !== undefined) return existing
+    const dir = ensureSessionDir(root, sessionID)
+    active.add(safeDirName(sessionID))
+    const next: SessionWriter = {
+      dir,
+      requestsFile: join(dir, REQUESTS_FILE),
+      systemsFile: join(dir, SYSTEMS_FILE),
+      messagesFile: join(dir, MESSAGES_FILE),
+      bodiesDir: join(dir, BODIES_DIR),
+      knownSystems: null,
+      knownMessages: null,
+      pending: new Map(),
+    }
+    sessions.set(sessionID, next)
+    return next
+  }
+
+  const writeAssembled = (kind: string, event: AssembledEvent): void => {
+    try {
+      const current = session(event.sessionID)
+      current.knownSystems ??= hashSet(current.systemsFile)
+      current.knownMessages ??= hashSet(current.messagesFile)
+
+      const systemJson = JSON.stringify(event.system ?? [])
+      const systemHash = sha256(systemJson)
+      const systemLines: string[] = []
+      if (!current.knownSystems.has(systemHash)) {
+        systemLines.push(`{"v":2,"hash":"${systemHash}","system":${systemJson}}`)
+        current.knownSystems.add(systemHash)
+      }
+
+      const messages = Array.isArray(event.messages) ? event.messages : []
+      const messageHashes: string[] = []
+      const messageLines: string[] = []
+      let messageBytes = 0
+      for (const message of messages) {
+        const json = JSON.stringify(message) ?? "null"
+        const hash = sha256(json)
+        messageHashes.push(hash)
+        messageBytes += Buffer.byteLength(json, "utf8")
+        if (!current.knownMessages.has(hash)) {
+          messageLines.push(`{"v":2,"hash":"${hash}","message":${json}}`)
+          current.knownMessages.add(hash)
+        }
+      }
+
+      const tools = event.tools === undefined ? [] : Object.keys(event.tools)
+      const bytes =
+        Buffer.byteLength(systemJson, "utf8") +
+        messageBytes +
+        tools.reduce((total, tool) => total + Buffer.byteLength(tool, "utf8"), 0)
+
+      appendLines(current.systemsFile, systemLines)
+      appendLines(current.messagesFile, messageLines)
+
+      const requestID = randomUUID()
+      const at = new Date().toISOString()
+      const request: V2AssembledLine = {
+        v: V2,
+        type: "assembled",
+        requestID,
+        at,
+        kind,
+        sessionID: event.sessionID,
+        ...(typeof event.agent === "string" ? { agent: event.agent } : {}),
+        ...(event.model === undefined ? {} : { model: event.model }),
+        systemHash,
+        messageHashes,
+        tools,
+        messages: messages.length,
+        bytes,
+      }
+      appendLines(current.requestsFile, [line(request)])
+
+      const queue = current.pending.get(httpKind(kind)) ?? []
+      queue.push(requestID)
+      // A provider error can leave a request without an HTTP counterpart. Keep
+      // the queue bounded instead of retaining IDs for the process lifetime.
+      if (queue.length > 16) queue.shift()
+      current.pending.set(httpKind(kind), queue)
+      options.onWrite?.({ at })
+    } catch (error) {
+      fail(error)
+    }
+  }
+
+  const writeHttp = async (event: HttpEvent): Promise<void> => {
+    try {
+      const current = session(event.sessionID)
+      const captured = await captureBody(event.request)
+      mkdirSync(current.bodiesDir, { recursive: true, mode: 0o700 })
+      hardenDirectory(current.bodiesDir)
+      const bodyFile = join(current.bodiesDir, `${captured.hash}.bin`)
+      if (!existsSync(bodyFile)) {
+        const temporary = join(current.bodiesDir, `${captured.hash}.${randomUUID()}.tmp`)
+        writeFileSync(temporary, captured.bytes, { mode: 0o600 })
+        renameSync(temporary, bodyFile)
+        hardenFile(bodyFile)
+      }
+
+      const queue = current.pending.get(event.kind) ?? []
+      const requestID = queue.shift() ?? randomUUID()
+      current.pending.set(event.kind, queue)
+      const at = new Date().toISOString()
+      const request: V2HttpLine = {
+        v: V2,
+        type: "http",
+        requestID,
+        at,
+        kind: event.kind,
+        sessionID: event.sessionID,
+        ...(typeof event.agent === "string" ? { agent: event.agent } : {}),
+        ...(event.model === undefined ? {} : { model: event.model }),
+        url: event.request.url,
+        bodyHash: captured.hash,
+        bodyEncoding: captured.encoding,
+        contentType: captured.contentType,
+        bodyBytes: captured.bodyBytes,
+        decodedBytes: captured.decodedBytes,
+        ...(captured.truncated ? { truncated: true as const } : {}),
+        bytes: captured.decodedBytes ?? captured.bodyBytes,
+      }
+      appendLines(current.requestsFile, [line(request)])
+      options.onWrite?.({ at })
+    } catch (error) {
+      fail(error)
+    }
+  }
+
+  return { writeAssembled, writeHttp, active }
+}
+
+function emptyCache(root: string): Cache {
+  return {
+    root,
+    sessions: new Map(),
+    byKey: new Map(),
+    sorted: [],
+    requestBytes: 0,
+    lastScanMs: 0,
+    error: null,
+  }
+}
+
+function parseRequestFile(file: string, sessionDirName: string): Map<string, V2Entry> {
+  const entries = new Map<string, V2Entry>()
+  let text: string
+  try {
+    text = readFileSync(file, "utf8")
+  } catch {
+    return entries
+  }
+  for (const raw of text.split("\n")) {
+    if (raw === "") continue
+    let parsed: Record<string, unknown>
+    try {
+      parsed = JSON.parse(raw) as Record<string, unknown>
+    } catch {
+      continue
+    }
+    if (parsed.v !== V2) continue
+    if (parsed.type === "assembled") {
+      const assembled = parsed as unknown as V2AssembledLine
+      if (typeof assembled.requestID !== "string" || typeof assembled.at !== "string") {
+        continue
+      }
+      const key = `v2:${sessionDirName}:${assembled.requestID}`
+      const existing = entries.get(assembled.requestID)
+      const entry: V2Entry = {
+        key,
+        cursor: `${assembled.at}|${assembled.requestID}`,
+        sessionDir: sessionDirName,
+        sessionID: assembled.sessionID,
+        requestID: assembled.requestID,
+        at: assembled.at,
+        kind: assembled.kind,
+        type: "assembled",
+        agent: typeof assembled.agent === "string" ? assembled.agent : null,
+        model: modelRef(assembled.model),
+        bytes: assembled.bytes,
+        messages: assembled.messages,
+        hasBody: existing?.http != null,
+        bodyBytes: existing?.bodyBytes ?? null,
+        assembled,
+        http: existing?.http ?? null,
+      }
+      entries.set(assembled.requestID, entry)
+    } else if (parsed.type === "http") {
+      const http = parsed as unknown as V2HttpLine
+      if (typeof http.requestID !== "string" || typeof http.at !== "string") {
+        continue
+      }
+      const existing = entries.get(http.requestID)
+      const key = existing?.key ?? `v2:${sessionDirName}:${http.requestID}`
+      const entry: V2Entry = {
+        key,
+        cursor: `${http.at}|${http.requestID}`,
+        sessionDir: sessionDirName,
+        sessionID: http.sessionID,
+        requestID: http.requestID,
+        at: existing?.assembled === null || existing?.assembled === undefined ? http.at : existing.at,
+        kind: existing?.assembled === null || existing?.assembled === undefined ? http.kind : existing.kind,
+        type: existing?.assembled === null || existing?.assembled === undefined ? "http" : "assembled",
+        agent:
+          existing?.assembled === null || existing?.assembled === undefined
+            ? typeof http.agent === "string"
+              ? http.agent
+              : null
+            : existing.agent,
+        model:
+          existing?.assembled === null || existing?.assembled === undefined ? modelRef(http.model) : existing.model,
+        bytes:
+          existing?.assembled === null || existing?.assembled === undefined
+            ? http.bytes
+            : existing.bytes,
+        messages: existing?.messages ?? null,
+        hasBody: true,
+        bodyBytes: http.bodyBytes,
+        assembled: existing?.assembled ?? null,
+        http,
+      }
+      entries.set(http.requestID, entry)
+    }
+  }
+  return entries
+}
+
+export function invalidateV2(root: string): void {
+  caches.delete(root)
+  readCaches.delete(root)
+}
+
+export function ensureV2(root: string): Cache {
+  let cache = caches.get(root)
+  if (cache === undefined) {
+    cache = emptyCache(root)
+    caches.set(root, cache)
+  }
+
+  const started = performance.now()
+  const next = new Map<string, SessionCache>()
+  let changed = false
+  let requestBytes = 0
+
+  let directories: string[] = []
+  try {
+    directories = readdirSync(sessionsRoot(root), { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => entry.name)
+  } catch {
+    directories = []
+  }
+
+  for (const dirName of directories) {
+    const file = join(sessionsRoot(root), dirName, REQUESTS_FILE)
+    let stats
+    try {
+      stats = statSync(file)
+    } catch {
+      continue
+    }
+    if (!stats.isFile()) continue
+    requestBytes += stats.size
+    const existing = cache.sessions.get(dirName)
+    if (existing !== undefined && existing.size === stats.size) {
+      next.set(dirName, existing)
+      continue
+    }
+    next.set(dirName, {
+      dir: dirName,
+      file,
+      size: stats.size,
+      entries: parseRequestFile(file, dirName),
+    })
+    changed = true
+  }
+
+  if (next.size !== cache.sessions.size) changed = true
+  if (!changed) {
+    cache.requestBytes = requestBytes
+    cache.lastScanMs = Math.round(performance.now() - started)
+    return cache
+  }
+
+  const byKey = new Map<string, V2Entry>()
+  const sorted: V2Entry[] = []
+  for (const session of next.values()) {
+    for (const entry of session.entries.values()) {
+      byKey.set(entry.key, entry)
+      sorted.push(entry)
+    }
+  }
+  sorted.sort((left, right) => {
+    if (left.at !== right.at) return left.at < right.at ? 1 : -1
+    return left.requestID < right.requestID ? 1 : left.requestID > right.requestID ? -1 : 0
+  })
+
+  cache.sessions = next
+  cache.byKey = byKey
+  cache.sorted = sorted
+  cache.requestBytes = requestBytes
+  cache.error = null
+  cache.lastScanMs = Math.round(performance.now() - started)
+  return cache
+}
+
+function matches(entry: V2Entry, filters: LogFilters): boolean {
+  if (filters.sessionID !== undefined && entry.sessionID !== filters.sessionID) return false
+  if (filters.kind !== undefined && entry.kind !== filters.kind) return false
+  if (filters.agent !== undefined && entry.agent !== filters.agent) return false
+  if (filters.type === "assembled" && entry.assembled === null) return false
+  if (filters.type === "http" && !entry.hasBody) return false
+  const modelLabel = entry.model === null ? "" : [entry.model.providerID, entry.model.id, entry.model.variant].filter(Boolean).join("/")
+  if (filters.model !== undefined && !modelLabel.toLowerCase().includes(filters.model.toLowerCase())) return false
+  if (filters.query !== undefined) {
+    const haystack = [entry.at, entry.type, entry.kind, entry.sessionID, entry.agent, modelLabel, entry.http?.url]
+      .filter((value) => typeof value === "string")
+      .join(" ")
+      .toLowerCase()
+    if (!haystack.includes(filters.query.toLowerCase())) return false
+  }
+  return true
+}
+
+export type V2ListInput = LogFilters & {
+  readonly limit?: number
+  readonly cursor?: string
+}
+
+export type V2ListOutput = {
+  readonly entries: readonly LogSummary[]
+  readonly hasMore: boolean
+  readonly indexing: boolean
+  readonly capped: boolean
+  readonly records: number
+  readonly scannedTo: number
+  readonly size: number
+  readonly error: string | null
+}
+
+export function v2List(root: string, input: V2ListInput): V2ListOutput {
+  const cache = ensureV2(root)
+  const source = normalizeSource(input.source)
+  if (source === "backup") {
+    return {
+      entries: [],
+      hasMore: false,
+      indexing: false,
+      capped: false,
+      records: 0,
+      scannedTo: cache.requestBytes,
+      size: cache.requestBytes,
+      error: cache.error,
+    }
+  }
+
+  const limit = clampPage(input.limit)
+  const entries: LogSummary[] = []
+  let hasMore = false
+  for (const entry of cache.sorted) {
+    if (input.cursor !== undefined && entry.cursor >= input.cursor) continue
+    if (!matches(entry, input)) continue
+    entries.push({
+      offset: 0,
+      bytes: entry.bytes,
+      at: entry.at,
+      type: entry.type,
+      kind: entry.kind,
+      sessionID: entry.sessionID,
+      agent: entry.agent,
+      model: entry.model,
+      url: entry.http?.url ?? null,
+      key: entry.key,
+      cursor: entry.cursor,
+      messages: entry.messages ?? undefined,
+      bodyBytes: entry.bodyBytes ?? undefined,
+      hasBody: entry.hasBody,
+    })
+    if (entries.length > limit) {
+      hasMore = true
+      entries.pop()
+      break
+    }
+  }
+
+  return {
+    entries,
+    hasMore,
+    indexing: false,
+    capped: false,
+    records: cache.sorted.length,
+    scannedTo: cache.requestBytes,
+    size: cache.requestBytes,
+    error: cache.error,
+  }
+}
+
+function mapCache(root: string, sessionDirName: string): MapCache {
+  const key = join(root, sessionDirName)
+  let cache = readCaches.get(key)
+  if (cache === undefined) {
+    cache = {
+      systemsFile: join(sessionDir(root, sessionDirName), SYSTEMS_FILE),
+      messagesFile: join(sessionDir(root, sessionDirName), MESSAGES_FILE),
+      systemsSize: -1,
+      messagesSize: -1,
+      systems: null,
+      messages: null,
+    }
+    readCaches.set(key, cache)
+  }
+  return cache
+}
+
+function loadMap(file: string, field: "system" | "message"): Map<string, unknown> {
+  const map = new Map<string, unknown>()
+  let text: string
+  try {
+    text = readFileSync(file, "utf8")
+  } catch {
+    return map
+  }
+  for (const entry of text.split("\n")) {
+    if (entry === "") continue
+    try {
+      const parsed = JSON.parse(entry) as Record<string, unknown>
+      if (parsed.v !== V2 || typeof parsed.hash !== "string") continue
+      map.set(parsed.hash, parsed[field])
+    } catch {
+      // A partial trailing line from a crash is ignored.
+    }
+  }
+  return map
+}
+
+function mapsFor(root: string, sessionDirName: string): { systems: Map<string, unknown>; messages: Map<string, unknown> } {
+  const cache = mapCache(root, sessionDirName)
+  let systemsSize = -1
+  let messagesSize = -1
+  try {
+    systemsSize = statSync(cache.systemsFile).size
+    messagesSize = statSync(cache.messagesFile).size
+  } catch {
+    // Missing files are empty maps.
+  }
+  if (cache.systems === null || cache.systemsSize !== systemsSize) {
+    cache.systems = loadMap(cache.systemsFile, "system")
+    cache.systemsSize = systemsSize
+  }
+  if (cache.messages === null || cache.messagesSize !== messagesSize) {
+    cache.messages = loadMap(cache.messagesFile, "message")
+    cache.messagesSize = messagesSize
+  }
+  return { systems: cache.systems, messages: cache.messages }
+}
+
+function readBody(root: string, sessionDirName: string, bodyHash: string): Buffer | null {
+  if (!/^[a-f0-9]{64}$/.test(bodyHash)) return null
+  try {
+    return readFileSync(join(sessionDir(root, sessionDirName), BODIES_DIR, `${bodyHash}.bin`))
+  } catch {
+    return null
+  }
+}
+
+export type V2ReadOutput = {
+  readonly record: Record<string, unknown> | null
+  readonly bytes: number
+  readonly truncated: boolean
+  readonly stale: boolean
+  readonly parseError: boolean
+  readonly notFound: boolean
+}
+
+export function v2Read(root: string, key: string, maxBytes: number = MAX_RECORD_BYTES): V2ReadOutput {
+  const cache = ensureV2(root)
+  const entry = cache.byKey.get(key)
+  if (entry === undefined) {
+    return { record: null, bytes: 0, truncated: false, stale: false, parseError: false, notFound: true }
+  }
+
+  const maps = entry.assembled === null ? null : mapsFor(root, entry.sessionDir)
+  const max = clampInteger(maxBytes, 1024, MAX_RECORD_BYTES, MAX_RECORD_BYTES)
+
+  const system = entry.assembled === null || maps === null ? [] : (maps.systems.get(entry.assembled.systemHash) ?? [])
+  const messages: unknown[] = []
+  let used = Buffer.byteLength(JSON.stringify(system), "utf8")
+  let truncated = false
+  if (entry.assembled !== null && maps !== null) {
+    for (const hash of entry.assembled.messageHashes) {
+      const message = maps.messages.get(hash)
+      if (message === undefined) continue
+      const size = Buffer.byteLength(JSON.stringify(message), "utf8")
+      if (used + size > max) {
+        truncated = true
+        break
+      }
+      messages.push(message)
+      used += size
+    }
+    if (used >= max) truncated = true
+  }
+
+  let http: Record<string, unknown> | null = null
+  if (entry.http !== null) {
+    const stored = readBody(root, entry.sessionDir, entry.http.bodyHash)
+    if (stored === null) {
+      http = {
+        url: entry.http.url,
+        bodyUnavailable: true,
+        bodyEncoding: entry.http.bodyEncoding,
+        bodyBytes: entry.http.bodyBytes,
+      }
+    } else {
+      const decoded = decodeStoredBody(stored, entry.http.bodyEncoding)
+      let body = decoded.text
+      let bodyTruncated = entry.http.truncated === true
+      if (body !== null && used + body.length > max) {
+        body = body.slice(0, Math.max(0, max - used))
+        bodyTruncated = true
+      }
+      http = {
+        url: entry.http.url,
+        ...(body === null ? {} : { body }),
+        ...(decoded.base64 === null ? {} : { bodyBase64: decoded.base64 }),
+        bodyEncoding: entry.http.bodyEncoding,
+        ...(entry.http.contentType === undefined ? {} : { contentType: entry.http.contentType }),
+        bodyBytes: entry.http.bodyBytes,
+        ...(decoded.decodedBytes === null ? {} : { decodedBytes: decoded.decodedBytes }),
+        ...(bodyTruncated ? { bodyTruncated: true } : {}),
+      }
+    }
+  }
+
+  const record: Record<string, unknown> = {
+    type: entry.assembled === null ? "http" : "assembled",
+    at: entry.at,
+    kind: entry.kind,
+    sessionID: entry.sessionID,
+    ...(entry.agent === null ? {} : { agent: entry.agent }),
+    ...(entry.model === null ? {} : { model: entry.model }),
+    ...(entry.assembled === null
+      ? {}
+      : {
+          system,
+          messages,
+          tools: entry.assembled.tools,
+          messageCount: entry.assembled.messages,
+          bytes: entry.assembled.bytes,
+        }),
+    ...(entry.http === null ? {} : { url: entry.http.url }),
+    ...(entry.assembled === null && http !== null ? http : {}),
+    ...(entry.assembled !== null && http !== null ? { http } : {}),
+  }
+
+  return {
+    record,
+    bytes: entry.bytes,
+    truncated,
+    stale: false,
+    parseError: false,
+    notFound: false,
+  }
+}
+
+function storageBytes(root: string): number {
+  const now = Date.now()
+  const key = `storage:${root}`
+  const previous = storageCache.get(key)
+  if (previous !== undefined && now - previous.at < 5000) return previous.bytes
+  let total = 0
+  try {
+    for (const session of readdirSync(sessionsRoot(root), { withFileTypes: true })) {
+      if (!session.isDirectory()) continue
+      const dir = join(sessionsRoot(root), session.name)
+      for (const file of readdirSync(dir, { withFileTypes: true })) {
+        if (file.isFile()) {
+          try {
+            total += statSync(join(dir, file.name)).size
+          } catch {
+            // A file removed by retention while scanning.
+          }
+        } else if (file.isDirectory()) {
+          for (const child of readdirSync(join(dir, file.name), { withFileTypes: true })) {
+            if (!child.isFile()) continue
+            try {
+              total += statSync(join(dir, file.name, child.name)).size
+            } catch {
+              // A file removed by retention while scanning.
+            }
+          }
+        }
+      }
+    }
+  } catch {
+    total = 0
+  }
+  storageCache.set(key, { at: now, bytes: total })
+  return total
+}
+
+const storageCache = new Map<string, { at: number; bytes: number }>()
+
+export type V2Status = {
+  readonly bytes: number
+  readonly sessions: number
+  readonly requests: number
+  readonly requestBytes: number
+  readonly lastScanMs: number
+  readonly error: string | null
+  readonly warnings: readonly string[]
+}
+
+export function v2Status(root: string): V2Status {
+  const cache = ensureV2(root)
+  const bytes = storageBytes(root)
+  const path = inspectPath(root)
+  const warnings: string[] = []
+  if (process.platform !== "win32" && path.mode !== null && (path.mode & 0o077) !== 0) warnings.push("directory-permissions")
+  return {
+    bytes,
+    sessions: cache.sessions.size,
+    requests: cache.sorted.length,
+    requestBytes: cache.requestBytes,
+    lastScanMs: cache.lastScanMs,
+    error: cache.error,
+    warnings,
+  }
+}
+
+export function v2Delete(root: string, target: "current" | "backup" | "all", sessionID?: string): number {
+  if (target === "backup") return 0
+  let freed = 0
+  const remove = (dir: string): void => {
+    try {
+      for (const file of readdirSync(dir, { withFileTypes: true })) {
+        if (file.isFile()) {
+          try {
+            freed += statSync(join(dir, file.name)).size
+          } catch {
+            // Missing file.
+          }
+        } else if (file.isDirectory()) {
+          for (const child of readdirSync(join(dir, file.name), { withFileTypes: true })) {
+            if (!child.isFile()) continue
+            try {
+              freed += statSync(join(dir, file.name, child.name)).size
+            } catch {
+              // Missing file.
+            }
+          }
+        }
+      }
+      rmSync(dir, { recursive: true, force: true })
+    } catch {
+      // A session already removed.
+    }
+  }
+
+  if (target === "all") {
+    try {
+      for (const entry of readdirSync(sessionsRoot(root), { withFileTypes: true })) {
+        if (entry.isDirectory()) remove(join(sessionsRoot(root), entry.name))
+      }
+    } catch {
+      // No sessions directory.
+    }
+  } else if (sessionID !== undefined) {
+    remove(join(sessionsRoot(root), safeDirName(sessionID)))
+  }
+  invalidateV2(root)
+  storageCache.delete(`storage:${root}`)
+  return freed
+}
+
+export type V2PruneResult = { readonly removed: number; readonly bytesFreed: number }
+
+export function v2Prune(root: string, retention: V2Retention, active: ReadonlySet<string>): V2PruneResult {
+  let directories: string[] = []
+  try {
+    directories = readdirSync(sessionsRoot(root), { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => entry.name)
+  } catch {
+    return { removed: 0, bytesFreed: 0 }
+  }
+
+  const sessions: Array<{ name: string; dir: string; mtime: number; bytes: number }> = []
+  for (const name of directories) {
+    if (active.has(name)) continue
+    const dir = join(sessionsRoot(root), name)
+    let mtime = 0
+    let bytes = 0
+    try {
+      mtime = statSync(dir).mtimeMs
+      for (const file of readdirSync(dir, { withFileTypes: true })) {
+        if (file.isFile()) {
+          const stats = statSync(join(dir, file.name))
+          bytes += stats.size
+          mtime = Math.max(mtime, stats.mtimeMs)
+        } else if (file.isDirectory()) {
+          for (const child of readdirSync(join(dir, file.name), { withFileTypes: true })) {
+            if (!child.isFile()) continue
+            const stats = statSync(join(dir, file.name, child.name))
+            bytes += stats.size
+            mtime = Math.max(mtime, stats.mtimeMs)
+          }
+        }
+      }
+    } catch {
+      continue
+    }
+    sessions.push({ name, dir, mtime, bytes })
+  }
+
+  sessions.sort((left, right) => left.mtime - right.mtime)
+  const now = Date.now()
+  const maxAge = retention.maxAgeDays * 24 * 60 * 60 * 1000
+  let total = sessions.reduce((sum, session) => sum + session.bytes, 0)
+  let removed = 0
+  let bytesFreed = 0
+
+  for (const session of sessions) {
+    const tooOld = maxAge > 0 && now - session.mtime > maxAge
+    const tooMany = sessions.length - removed > retention.maxSessions
+    const tooLarge = total > retention.maxTotalBytes
+    if (!tooOld && !tooMany && !tooLarge) break
+    rmSync(session.dir, { recursive: true, force: true })
+    total -= session.bytes
+    bytesFreed += session.bytes
+    removed += 1
+  }
+
+  if (removed > 0) {
+    invalidateV2(root)
+    storageCache.delete(`storage:${root}`)
+  }
+  return { removed, bytesFreed }
+}
+
+/** Exposed for tests. */
+export function v2SessionDir(root: string, sessionID: string): string {
+  return join(sessionsRoot(root), safeDirName(sessionID))
+}

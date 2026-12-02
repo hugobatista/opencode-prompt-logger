@@ -59,6 +59,18 @@ export function resolveLogFile(
   return isAbsolute(expanded) ? resolve(expanded) : resolve(base ?? process.cwd(), expanded)
 }
 
+/** Resolve the v2 log directory the same way a v1 file path is resolved. */
+export function resolveLogDirectory(
+  configured: string | undefined,
+  base?: string,
+  env: Record<string, string | undefined> = process.env,
+  platform: string = process.platform,
+): string {
+  if (configured === undefined || configured === "") return resolve(defaultDir(env, platform))
+  const expanded = expandHome(configured)
+  return isAbsolute(expanded) ? resolve(expanded) : resolve(base ?? process.cwd(), expanded)
+}
+
 /** Whether `dir` is the plugin's own default directory. */
 export function isDefaultDir(
   dir: string,

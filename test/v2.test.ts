@@ -1,0 +1,200 @@
+import { afterAll, describe, expect, test } from "bun:test"
+import { basename, join } from "node:path"
+import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { gzipSync } from "node:zlib"
+import {
+  createV2Writer,
+  ensureV2,
+  invalidateV2,
+  v2Delete,
+  v2List,
+  v2Prune,
+  v2Read,
+  v2SessionDir,
+  v2Status,
+} from "../src/log/v2"
+
+const ROOT = mkdtempSync(join(tmpdir(), "prompt-logger-v2-"))
+
+afterAll(() => {
+  rmSync(ROOT, { recursive: true, force: true })
+  invalidateV2(ROOT)
+})
+
+function assembled(sessionID: string, messages: unknown[], system: unknown = [{ type: "text", text: "You are an agent." }]) {
+  return {
+    sessionID,
+    agent: "plan",
+    model: { providerID: "anthropic", id: "claude-sonnet-4-6" },
+    system,
+    messages,
+    tools: { read: {}, write: {} },
+  }
+}
+
+function request(body: BodyInit, headers: Record<string, string> = {}) {
+  return new Request("https://api.example.com/v1/messages", {
+    method: "POST",
+    headers: { "content-type": "application/json", ...headers },
+    body,
+  })
+}
+
+async function flush(): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, 2))
+}
+
+describe("v2 writer", () => {
+  test("deduplicates messages and systems across requests", async () => {
+    const writer = createV2Writer(ROOT, { onError: (error) => { throw error } })
+    const first = assembled("ses_a", [{ role: "user", content: "one" }])
+    await writer.writeAssembled("context", first)
+    await writer.writeAssembled("context", {
+      ...first,
+      messages: [{ role: "user", content: "one" }, { role: "assistant", content: "two" }],
+    })
+
+    const files = readFileSync(join(v2SessionDir(ROOT, "ses_a"), "messages.ndjson"), "utf8").trim().split("\n")
+    expect(files).toHaveLength(2)
+    expect(readFileSync(join(v2SessionDir(ROOT, "ses_a"), "systems.ndjson"), "utf8").trim().split("\n")).toHaveLength(1)
+
+    const list = v2List(ROOT, { limit: 10 })
+    expect(list.entries).toHaveLength(2)
+    expect(list.entries[0]?.type).toBe("assembled")
+    expect(list.entries[0]?.sessionID).toBe("ses_a")
+    const newest = list.entries.reduce((left, right) => ((left.messages ?? 0) >= (right.messages ?? 0) ? left : right))
+    expect(newest.messages).toBe(2)
+    expect(list.entries[0]?.key).toBeString()
+    expect(list.entries[0]?.cursor).toBeString()
+  })
+
+  test("links an assembled request to its gzip HTTP body without corrupting it", async () => {
+    const writer = createV2Writer(join(ROOT, "linked"), { onError: (error) => { throw error } })
+    const payload = JSON.stringify({ messages: [{ role: "user", content: "hello" }] })
+    const event = assembled("ses_b", [{ role: "user", content: "hello" }])
+    await writer.writeAssembled("context", event)
+    await writer.writeHttp({
+      sessionID: "ses_b",
+      agent: "plan",
+      model: { providerID: "anthropic", id: "claude" },
+      kind: "primary",
+      request: new Request("https://api.example.com/v1/messages", {
+        method: "POST",
+        headers: { "content-encoding": "gzip", "content-type": "application/json" },
+        body: gzipSync(Buffer.from(payload)),
+      }),
+    })
+
+    const list = v2List(join(ROOT, "linked"), { limit: 10 })
+    expect(list.entries).toHaveLength(1)
+    expect(list.entries[0]?.type).toBe("assembled")
+    expect(list.entries[0]?.hasBody).toBe(true)
+
+    const key = list.entries[0]?.key
+    expect(key).toBeString()
+    const read = v2Read(join(ROOT, "linked"), key ?? "")
+    const record = read.record as Record<string, unknown>
+    expect(record.type).toBe("assembled")
+    expect(Array.isArray(record.messages)).toBe(true)
+    expect((record.messages as unknown[]).length).toBe(1)
+    const http = record.http as Record<string, unknown>
+    expect(http.body).toBe(payload)
+    expect(http.bodyEncoding).toBe("gzip")
+    expect(String(http.body)).not.toContain("\uFFFD")
+  })
+
+  test("stores a binary body as base64 and keeps it readable", async () => {
+    const writer = createV2Writer(join(ROOT, "binary"), { onError: (error) => { throw error } })
+    const bytes = Buffer.from([0x00, 0x01, 0x02, 0xff, 0xfe])
+    await writer.writeHttp({
+      sessionID: "ses_bin",
+      agent: "plan",
+      model: { providerID: "anthropic", id: "claude" },
+      kind: "primary",
+      request: new Request("https://api.example.com/v1/binary", {
+        method: "POST",
+        headers: { "content-type": "application/octet-stream" },
+        body: bytes,
+      }),
+    })
+
+    const list = v2List(join(ROOT, "binary"), { limit: 10 })
+    const entry = list.entries[0]
+    expect(entry?.type).toBe("http")
+    const read = v2Read(join(ROOT, "binary"), entry?.key ?? "")
+    const record = read.record as Record<string, unknown>
+    expect(record.type).toBe("http")
+    expect(record.bodyBase64).toBe(bytes.toString("base64"))
+    expect(record.body).toBeUndefined()
+  })
+
+  test("filters one request per entry and by HTTP body", async () => {
+    const writer = createV2Writer(join(ROOT, "filters"), { onError: (error) => { throw error } })
+    await writer.writeAssembled("context", assembled("ses_1", [{ role: "user", content: "a" }]))
+    await writer.writeHttp({
+      sessionID: "ses_1",
+      agent: "plan",
+      model: { providerID: "anthropic", id: "claude" },
+      kind: "primary",
+      request: request(JSON.stringify({ a: 1 })),
+    })
+    await writer.writeAssembled("title", assembled("ses_2", [{ role: "user", content: "title" }]))
+
+    const all = v2List(join(ROOT, "filters"), { limit: 10 })
+    expect(all.entries).toHaveLength(2)
+    expect(v2List(join(ROOT, "filters"), { limit: 10, type: "http" }).entries.every((entry) => entry.hasBody === true)).toBe(true)
+    expect(v2List(join(ROOT, "filters"), { limit: 10, sessionID: "ses_2" }).entries).toHaveLength(1)
+    expect(v2List(join(ROOT, "filters"), { limit: 10, cursor: all.entries[0]?.cursor }).entries.length).toBeLessThan(2)
+  })
+
+  test("deletes one session and all sessions", async () => {
+    const writer = createV2Writer(join(ROOT, "delete"), { onError: (error) => { throw error } })
+    await writer.writeAssembled("context", assembled("ses_1", [{ role: "user", content: "a" }]))
+    await writer.writeAssembled("context", assembled("ses_2", [{ role: "user", content: "b" }]))
+    await flush()
+
+    const freed = v2Delete(join(ROOT, "delete"), "current", "ses_1")
+    expect(freed).toBeGreaterThan(0)
+    expect(v2List(join(ROOT, "delete"), { limit: 10 }).entries.map((entry) => entry.sessionID)).toEqual(["ses_2"])
+
+    v2Delete(join(ROOT, "delete"), "all")
+    expect(v2List(join(ROOT, "delete"), { limit: 10 }).entries).toHaveLength(0)
+  })
+
+  test("prunes old sessions by budget, skipping active ones", async () => {
+    const root = join(ROOT, "prune")
+    const writer = createV2Writer(root, { onError: (error) => { throw error } })
+    await writer.writeAssembled("context", assembled("ses_old", [{ role: "user", content: "old" }]))
+    await writer.writeAssembled("context", assembled("ses_new", [{ role: "user", content: "new" }]))
+
+    const oldDir = v2SessionDir(root, "ses_old")
+    const old = new Date(Date.now() - 40 * 24 * 60 * 60 * 1000)
+    utimesSync(oldDir, old, old)
+
+    const active = new Set([basename(v2SessionDir(root, "ses_new"))])
+    const result = v2Prune(root, { maxTotalBytes: 1, maxAgeDays: 0, maxSessions: 100 }, active)
+    expect(result.removed).toBe(1)
+    expect(existsSync(oldDir)).toBe(false)
+    expect(v2List(root, { limit: 10 }).entries.map((entry) => entry.sessionID)).toEqual(["ses_new"])
+  })
+
+  test("status reports storage and request counts", () => {
+    const root = join(ROOT, "status")
+    const writer = createV2Writer(root)
+    writer.writeAssembled("context", assembled("ses_1", [{ role: "user", content: "a" }]))
+    ensureV2(root)
+    const status = v2Status(root)
+    expect(status.sessions).toBe(1)
+    expect(status.requests).toBe(1)
+    expect(status.bytes).toBeGreaterThan(0)
+  })
+
+  test("keeps a hostile session id inside the root", () => {
+    const root = join(ROOT, "hostile")
+    const dir = v2SessionDir(root, "../../escape")
+    expect(dir.startsWith(join(root, "sessions"))).toBe(true)
+    expect(basename(dir)).not.toBe("..")
+    expect(dir).not.toContain("/../")
+  })
+})

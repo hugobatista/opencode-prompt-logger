@@ -81,8 +81,10 @@ export function fileStatus(file: string): FileStatus {
 
 export type ListInput = LogFilters & {
   readonly limit?: number
-  /** Return entries with an offset strictly below this cursor. */
+  /** Return entries with an offset strictly below this cursor (v1). */
   readonly before?: number
+  /** Return entries with a cursor strictly below this cursor (v2). */
+  readonly cursor?: string
 }
 
 export type ListOutput = {
@@ -175,8 +177,10 @@ export function listLog(file: string, input: ListInput): ListOutput {
 
 export type ReadInput = {
   readonly source?: LogSource
-  readonly offset: number
-  readonly bytes: number
+  /** v2 request key. When present, offset/bytes are ignored. */
+  readonly key?: string
+  readonly offset?: number
+  readonly bytes?: number
   readonly maxBytes?: number
 }
 

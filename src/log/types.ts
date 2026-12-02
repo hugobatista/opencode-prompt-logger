@@ -27,6 +27,15 @@ export type LogSummary = {
   readonly model: ModelRef | null
   /** Request URL, on `http` records. */
   readonly url: string | null
+  /** Opaque key for a v2 request; absent on v1 entries. */
+  readonly key?: string
+  /** Stable pagination cursor for a v2 request. */
+  readonly cursor?: string
+  /** Message count on a v2 assembled request. */
+  readonly messages?: number
+  /** Decoded body size on a v2 request with an HTTP body. */
+  readonly bodyBytes?: number
+  readonly hasBody?: boolean
 }
 
 /** Summary fields a writer can produce before the line is on disk. */
