@@ -5,8 +5,10 @@ import {
   fitText,
   formatBytes,
   formatTime,
+  mergeSummaries,
   modelLabel,
   sectionsFor,
+  summaryKey,
 } from "../src/view-model"
 import type { LogSummary } from "../src/log/types"
 
@@ -47,11 +49,32 @@ describe("view-model formatting", () => {
     expect(entryLine(entry)).toContain("ses_12345678")
     expect(entryLine(entry)).toContain("2.0 KB")
     expect(entryTitle(entry)).toContain("ses_1234567890abcdef")
+    expect(entryTitle({ ...entry, messages: 3, hasBody: true })).toContain("3 messages · HTTP body")
+  })
+
+  test("keeps v1 merge semantics when the file rotates", () => {
+    const older = { ...entry, offset: 10 }
+    const newer = { ...entry, offset: 20 }
+    expect(mergeSummaries([newer], [older])).toEqual([older])
+    expect(mergeSummaries([older], [newer])[0]?.offset).toBe(20)
+    expect(mergeSummaries([older], [older])).toHaveLength(1)
+  })
+
+  test("deduplicates and orders v2 rows by cursor", () => {
+    const first = { ...entry, offset: 0, key: "v2:a:1", cursor: "2026-12-01T10:00:00.000Z|1" }
+    const second = { ...entry, offset: 0, key: "v2:a:2", cursor: "2026-12-01T10:01:00.000Z|2" }
+    const third = { ...entry, offset: 0, key: "v2:a:3", cursor: "2026-12-01T10:02:00.000Z|3" }
+    expect(summaryKey(first)).toBe("v2:a:1")
+    expect(mergeSummaries([second, first], [third, second]).map(summaryKey)).toEqual([
+      "v2:a:3",
+      "v2:a:2",
+      "v2:a:1",
+    ])
+    expect(mergeSummaries([first], [], 10)).toEqual([first])
   })
 })
 
-describe("sectionsFor", () => {
-  test("builds the assembled sections without the full payload in the metadata", () => {
+describe("sectionsFor", () => {  test("builds the assembled sections without the full payload in the metadata", () => {
     const sections = sectionsFor({
       at: entry.at,
       type: "assembled",

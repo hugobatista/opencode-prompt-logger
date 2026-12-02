@@ -165,7 +165,7 @@ export function LogSettings() {
   const rotateOptions = createMemo<readonly { value: string; label: string }[]>(() => {
     const options: { value: string; label: string }[] = ROTATE_PRESETS.map((preset) => ({
       value: preset.value,
-      label: preset.label,
+      label: preset.value === "off" ? (isV2() ? "No budget" : preset.label) : preset.label,
     }))
     const value = status.latest?.settings.rotateBytes.value
     if (value !== undefined && value !== 0 && !ROTATE_PRESETS.some((preset) => preset.bytes === value)) {
@@ -195,11 +195,12 @@ export function LogSettings() {
 
   const maintenance = () => status.latest?.settings.maintenance !== false
   const current = () => status.latest
+  const isV2 = () => status.latest?.format === "v2"
 
   return (
     <ctx.ui.SettingsLayout
       title="Prompt logger"
-      description="The assembled system prompt and raw provider bodies, stored as NDJSON on the server."
+      description="The assembled system prompt and raw provider bodies, stored on the server."
       actions={
         <ctx.ui.Button size="small" variant="ghost" onClick={refresh}>
           Refresh
@@ -245,13 +246,19 @@ export function LogSettings() {
         </ctx.ui.SettingsRow>
         <ctx.ui.SettingsRow
           id="rotate"
-          title="Rotation point"
-          description={`The current file becomes <file>.1; only one backup is kept. Origin: ${
-            current()?.settings.rotateBytes.origin ?? "…"
-          }.`}
+          title={isV2() ? "Retention budget" : "Rotation point"}
+          description={
+            isV2()
+              ? `Sessions are pruned to this total storage budget, oldest first. Origin: ${
+                  current()?.settings.rotateBytes.origin ?? "…"
+                }.`
+              : `The current file becomes <file>.1; only one backup is kept. Origin: ${
+                  current()?.settings.rotateBytes.origin ?? "…"
+                }.`
+          }
         >
           <ctx.ui.Select
-            label="Rotation point"
+            label={isV2() ? "Retention budget" : "Rotation point"}
             value={rotateValue()}
             placeholder="Loading…"
             options={rotateOptions()}
@@ -270,10 +277,10 @@ export function LogSettings() {
         </ctx.ui.SettingsRow>
       </ctx.ui.SettingsSection>
 
-      <ctx.ui.SettingsSection title="Log file">
+      <ctx.ui.SettingsSection title="Log storage">
         <ctx.ui.SettingsRow
           id="path"
-          title="Path"
+          title={isV2() ? "Directory" : "Path"}
           description={<span data-slot="pl-path">{current() === undefined ? "loading…" : displayText(current()!.file.path, 500)}</span>}
         >
           <div data-slot="pl-row-actions">
@@ -291,7 +298,9 @@ export function LogSettings() {
           description={
             current() === undefined
               ? "loading…"
-              : `${formatBytes(current()!.file.bytes)} · backup ${formatBytes(current()!.backup.bytes)}`
+              : isV2()
+                ? formatBytes(current()!.file.bytes)
+                : `${formatBytes(current()!.file.bytes)} · backup ${formatBytes(current()!.backup.bytes)}`
           }
         />
         <ctx.ui.SettingsRow
@@ -300,7 +309,7 @@ export function LogSettings() {
           description={
             current() === undefined
               ? "loading…"
-              : `${current()!.index.entries} records · ${current()!.index.state}${
+              : `${current()!.index.entries} ${isV2() ? "requests" : "records"} · ${current()!.index.state}${
                   current()!.index.capped ? " · capped" : ""
                 }`
           }
@@ -329,38 +338,40 @@ export function LogSettings() {
           </Show>
         }
       >
-        <ctx.ui.SettingsRow
-          id="truncate-current"
-          title="Truncate the current log"
-          description="Empty the file in place; the backup is kept."
-        >
-          <ctx.ui.Button
-            size="small"
-            variant="danger"
-            disabled={busy() || !maintenance()}
-            onClick={() => void truncate("current")}
+        <Show when={!isV2()}>
+          <ctx.ui.SettingsRow
+            id="truncate-current"
+            title="Truncate the current log"
+            description="Empty the file in place; the backup is kept."
           >
-            Truncate
-          </ctx.ui.Button>
-        </ctx.ui.SettingsRow>
-        <ctx.ui.SettingsRow
-          id="truncate-backup"
-          title="Delete the rotated backup"
-          description="Remove <file>.1 and reclaim its space."
-        >
-          <ctx.ui.Button
-            size="small"
-            variant="danger"
-            disabled={busy() || !maintenance()}
-            onClick={() => void truncate("backup")}
+            <ctx.ui.Button
+              size="small"
+              variant="danger"
+              disabled={busy() || !maintenance()}
+              onClick={() => void truncate("current")}
+            >
+              Truncate
+            </ctx.ui.Button>
+          </ctx.ui.SettingsRow>
+          <ctx.ui.SettingsRow
+            id="truncate-backup"
+            title="Delete the rotated backup"
+            description="Remove <file>.1 and reclaim its space."
           >
-            Delete backup
-          </ctx.ui.Button>
-        </ctx.ui.SettingsRow>
+            <ctx.ui.Button
+              size="small"
+              variant="danger"
+              disabled={busy() || !maintenance()}
+              onClick={() => void truncate("backup")}
+            >
+              Delete backup
+            </ctx.ui.Button>
+          </ctx.ui.SettingsRow>
+        </Show>
         <ctx.ui.SettingsRow
           id="truncate-all"
-          title="Truncate everything"
-          description="Empty the current log and remove the backup."
+          title={isV2() ? "Delete all session logs" : "Truncate everything"}
+          description={isV2() ? "Remove every session directory and its body blobs." : "Empty the current log and remove the backup."}
         >
           <ctx.ui.Button
             size="small"
@@ -368,23 +379,25 @@ export function LogSettings() {
             disabled={busy() || !maintenance()}
             onClick={() => void truncate("all")}
           >
-            Truncate all
+            {isV2() ? "Delete all" : "Truncate all"}
           </ctx.ui.Button>
         </ctx.ui.SettingsRow>
-        <ctx.ui.SettingsRow
-          id="rotate-now"
-          title="Rotate now"
-          description="Move the current log to <file>.1, replacing the previous backup."
-        >
-          <ctx.ui.Button
-            size="small"
-            variant="danger"
-            disabled={busy() || !maintenance()}
-            onClick={() => void rotate()}
+        <Show when={!isV2()}>
+          <ctx.ui.SettingsRow
+            id="rotate-now"
+            title="Rotate now"
+            description="Move the current log to <file>.1, replacing the previous backup."
           >
-            Rotate
-          </ctx.ui.Button>
-        </ctx.ui.SettingsRow>
+            <ctx.ui.Button
+              size="small"
+              variant="danger"
+              disabled={busy() || !maintenance()}
+              onClick={() => void rotate()}
+            >
+              Rotate
+            </ctx.ui.Button>
+          </ctx.ui.SettingsRow>
+        </Show>
       </ctx.ui.SettingsSection>
     </ctx.ui.SettingsLayout>
   )

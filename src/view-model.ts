@@ -62,6 +62,10 @@ function shortSession(sessionID: string | null): string {
 
 export function entryLine(entry: LogSummary): string {
   const type = entry.type === null ? "?" : entry.kind === null ? entry.type : `${entry.type}/${entry.kind}`
+  const extra = [
+    entry.messages === undefined ? null : `${entry.messages} msg`,
+    entry.hasBody === true ? "body" : null,
+  ].filter((value): value is string => value !== null)
   return sanitizeTerminal(
     [
       formatTime(entry.at),
@@ -70,6 +74,7 @@ export function entryLine(entry: LogSummary): string {
       (entry.agent ?? "—").padEnd(9),
       modelLabel(entry.model).padEnd(26),
       formatBytes(entry.bytes),
+      ...extra,
     ].join("  "),
     400,
   )
@@ -79,9 +84,46 @@ export function entryTitle(entry: LogSummary): string {
   return sanitizeTerminal(
     `${formatTime(entry.at)} · ${entry.type ?? "unknown"}${entry.kind === null ? "" : `/${entry.kind}`} · ${
       entry.sessionID ?? "no session"
-    } · ${formatBytes(entry.bytes)}`,
+    } · ${formatBytes(entry.bytes)}${entry.messages === undefined ? "" : ` · ${entry.messages} messages`}${
+      entry.hasBody === true ? " · HTTP body" : ""
+    }`,
     500,
   )
+}
+
+/** A stable identity for a summary row across refreshes and pages. */
+export function summaryKey(entry: LogSummary): string {
+  return entry.key ?? `v1:${entry.offset}`
+}
+
+/**
+ * Merge a refreshed page into the rows already loaded. v1 pages are ordered by
+ * file offset, so a newer index that starts behind the current one means the
+ * file was rotated or truncated and the rows must be replaced. v2 pages are
+ * ordered by cursor and deduplicated by key: refreshing keeps older pages
+ * loaded while the newest requests are prepended.
+ */
+export function mergeSummaries(
+  current: readonly LogSummary[],
+  incoming: readonly LogSummary[],
+  limit = 200,
+): readonly LogSummary[] {
+  if (incoming.length === 0) return current
+  const paged = incoming[0]?.cursor !== undefined || current[0]?.cursor !== undefined
+  if (!paged) {
+    if (current.length === 0) return incoming
+    const currentNewest = current[0]?.offset ?? -1
+    const nextNewest = incoming[0]?.offset ?? -1
+    if (currentNewest !== -1 && nextNewest !== -1 && nextNewest < currentNewest) return incoming
+    const known = new Set(current.map((entry) => entry.offset))
+    return [...incoming.filter((entry) => !known.has(entry.offset)), ...current].slice(0, limit)
+  }
+
+  const known = new Set(current.map(summaryKey))
+  const fresh = incoming.filter((entry) => !known.has(summaryKey(entry)))
+  const merged = [...fresh, ...current]
+  merged.sort((left, right) => (right.cursor ?? "").localeCompare(left.cursor ?? ""))
+  return merged.slice(0, limit)
 }
 
 function asObject(value: unknown): Record<string, unknown> | null {
@@ -112,7 +154,7 @@ function section(title: string, value: unknown, limit: number): Section | null {
  * HTTP body metadata and content, shared by a v2 assembled request (whose
  * `http` field carries the provider body) and a standalone v1/v2 http record.
  * A binary body is never dumped as a giant base64 string; the viewer shows its
- * size and a short lossless preview, and the raw record stays available.
+ * size and a bounded preview. The raw blob stays on disk.
  */
 function httpSections(value: unknown, limit: number, title = "HTTP body"): Section[] {
   const http = asObject(value)
@@ -139,7 +181,7 @@ function httpSections(value: unknown, limit: number, title = "HTTP body"): Secti
     sections.push({ title: `${title} (${formatBytes(byteLength(pretty))})`, text: sanitizeTerminal(pretty, limit) })
   } else if (typeof http.bodyBase64 === "string") {
     const preview = http.bodyBase64.slice(0, Math.min(2048, limit))
-    const suffix = http.bodyBase64.length > preview.length ? "\n… [base64 preview truncated; Copy JSON has the full body]" : ""
+    const suffix = http.bodyBase64.length > preview.length ? "\n… [base64 preview truncated]" : ""
     sections.push({
       title: `${title} (binary)`,
       text: sanitizeTerminal(`binary body\n${preview}${suffix}`, limit),

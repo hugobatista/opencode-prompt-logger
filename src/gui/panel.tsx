@@ -4,7 +4,7 @@ import { createLatest, usePanel, usePlugin, type MountedSession } from "@opencod
 import type { LogSummary } from "../log/types"
 import { CONTRACT_VERSION, type ListResponse } from "../rpc"
 import { promptLogApi } from "../rpc-client"
-import { displayText, entryLine, entryTitle, formatBytes, sectionsFor } from "../view-model"
+import { displayText, entryLine, entryTitle, formatBytes, mergeSummaries, sectionsFor, summaryKey } from "../view-model"
 
 type Props = {
   readonly session: MountedSession
@@ -33,16 +33,6 @@ function warningLabel(warning: string): string {
     default:
       return warning
   }
-}
-
-function mergeRows(current: readonly LogSummary[], incoming: readonly LogSummary[]): readonly LogSummary[] {
-  if (incoming.length === 0) return current
-  if (current.length === 0) return incoming
-  const currentNewest = current[0]?.offset ?? -1
-  const nextNewest = incoming[0]?.offset ?? -1
-  if (currentNewest !== -1 && nextNewest !== -1 && nextNewest < currentNewest) return incoming
-  const known = new Set(current.map((entry) => entry.offset))
-  return [...incoming.filter((entry) => !known.has(entry.offset)), ...current].slice(0, 200)
 }
 
 /**
@@ -122,10 +112,19 @@ export function LogPanel(props: Props) {
   })
   const detail = createLatest(detailSource, (value, signal) =>
     promptLogApi(value.client, { directory: value.directory }).read(
-      { source: value.source, offset: value.entry.offset, bytes: value.entry.bytes },
+      {
+        source: value.source,
+        ...(value.entry.key === undefined ? {} : { key: value.entry.key }),
+        offset: value.entry.offset,
+        bytes: value.entry.bytes,
+      },
       signal,
     ),
   )
+
+  function isV2(): boolean {
+    return status.latest?.format === "v2"
+  }
 
   createEffect(() => {
     const latest = list.latest
@@ -136,7 +135,7 @@ export function LogPanel(props: Props) {
       setSelected(undefined)
       return
     }
-    setRows((current) => mergeRows(current, latest.entries))
+    setRows((current) => mergeSummaries(current, latest.entries))
     setHasMore(latest.hasMore)
   })
 
@@ -230,11 +229,14 @@ export function LogPanel(props: Props) {
     moreAbort = controller
     setLoadingMore(true)
     try {
-      const result: ListResponse = await api().list({ ...listInput(), before: last.offset }, controller.signal)
+      const result: ListResponse = await api().list(
+        { ...listInput(), ...(last.cursor === undefined ? { before: last.offset } : { cursor: last.cursor }) },
+        controller.signal,
+      )
       let loaded = 0
       setRows((current) => {
-        const known = new Set(current.map((entry) => entry.offset))
-        const next = [...current, ...result.entries.filter((entry) => !known.has(entry.offset))]
+        const known = new Set(current.map(summaryKey))
+        const next = [...current, ...result.entries.filter((entry) => !known.has(summaryKey(entry)))]
         loaded = next.length
         return next.slice(0, 200)
       })
@@ -253,7 +255,19 @@ export function LogPanel(props: Props) {
       notify("Prompt log", "maintenance is disabled in the configuration", "error")
       return
     }
-    const what = target === "current" ? "the current log" : target === "backup" ? "the rotated backup" : "the current log and its backup"
+    if (isV2() && target === "backup") {
+      notify("Prompt log", "the v2 store has no rotated backup", "error")
+      return
+    }
+    const what = isV2()
+      ? target === "current"
+        ? "this session's log"
+        : "all session logs"
+      : target === "current"
+        ? "the current log"
+        : target === "backup"
+          ? "the rotated backup"
+          : "the current log and its backup"
     const confirmed = await ctx.dialogs.confirm({
       title: "Delete the prompt log?",
       description: `This removes ${what}. The action cannot be undone.`,
@@ -263,7 +277,7 @@ export function LogPanel(props: Props) {
     if (confirmed !== true) return
     setBusy(true)
     try {
-      const result = await api().truncate(target)
+      const result = await api().truncate(target, isV2() ? props.session.id : undefined)
       notify("Prompt log", `removed ${formatBytes(result.bytesFreed)}`, "success")
       resetRows()
       refresh()
@@ -275,6 +289,10 @@ export function LogPanel(props: Props) {
   }
 
   async function rotate(): Promise<void> {
+    if (isV2()) {
+      notify("Prompt log", "the v2 store is per session; rotation is replaced by retention", "error")
+      return
+    }
     if (status.latest?.settings.maintenance === false) {
       notify("Prompt log", "maintenance is disabled in the configuration", "error")
       return
@@ -389,15 +407,17 @@ export function LogPanel(props: Props) {
                   ]}
                   onChange={(value) => changeScope(value as Scope)}
                 />
-                <ctx.ui.Select
-                  label="Source"
-                  value={source()}
-                  options={[
-                    { value: "current", label: "Current log" },
-                    { value: "backup", label: "Rotated backup" },
-                  ]}
-                  onChange={(value) => changeSource(value as Source)}
-                />
+                <Show when={!isV2()}>
+                  <ctx.ui.Select
+                    label="Source"
+                    value={source()}
+                    options={[
+                      { value: "current", label: "Current log" },
+                      { value: "backup", label: "Rotated backup" },
+                    ]}
+                    onChange={(value) => changeSource(value as Source)}
+                  />
+                </Show>
                 <ctx.ui.Select
                   label="Type"
                   value={type()}
@@ -451,7 +471,7 @@ export function LogPanel(props: Props) {
                       type="button"
                       data-slot="pl-row"
                       data-type={entry.type ?? "unknown"}
-                      data-selected={selected()?.offset === entry.offset}
+                      data-selected={selected() !== undefined && summaryKey(selected()!) === summaryKey(entry)}
                       title={entryTitle(entry)}
                       onClick={() => setSelected(entry)}
                     >
@@ -474,14 +494,16 @@ export function LogPanel(props: Props) {
                 </ctx.ui.Button>
               </Show>
               <ctx.ui.Button size="small" variant="danger" disabled={busy()} onClick={() => void truncate("current")}>
-                Truncate
+                {isV2() ? "Delete session log" : "Truncate"}
               </ctx.ui.Button>
-              <ctx.ui.Button size="small" variant="danger" disabled={busy()} onClick={() => void truncate("backup")}>
-                Delete backup
-              </ctx.ui.Button>
-              <ctx.ui.Button size="small" variant="danger" disabled={busy()} onClick={() => void rotate()}>
-                Rotate now
-              </ctx.ui.Button>
+              <Show when={!isV2()}>
+                <ctx.ui.Button size="small" variant="danger" disabled={busy()} onClick={() => void truncate("backup")}>
+                  Delete backup
+                </ctx.ui.Button>
+                <ctx.ui.Button size="small" variant="danger" disabled={busy()} onClick={() => void rotate()}>
+                  Rotate now
+                </ctx.ui.Button>
+              </Show>
               <ctx.ui.Button size="small" variant="ghost" onClick={() => void revealFile()}>
                 Reveal file
               </ctx.ui.Button>

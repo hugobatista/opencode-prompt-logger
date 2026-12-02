@@ -6,7 +6,7 @@ import type { LogSummary } from "../log/types"
 import { promptLogApi } from "../rpc-client"
 import { CONTRACT_VERSION, type ListResponse, type StatusResponse } from "../rpc"
 import type { SettingsOverrides } from "../settings"
-import { DETAIL_PAGE, displayText, entryLine, entryTitle, fitText, formatBytes, sectionsFor } from "../view-model"
+import { DETAIL_PAGE, displayText, entryLine, entryTitle, fitText, formatBytes, mergeSummaries, sectionsFor, summaryKey } from "../view-model"
 
 type Scroller = { scrollChildIntoView?: ((id: string) => void) | undefined }
 type Detail = { readonly entry: LogSummary; readonly sections: readonly { title: string; text: string }[] }
@@ -86,7 +86,7 @@ export function LogView(props: {
     props.ctx.ui.toast.show({ message: displayText(message, 600), variant })
   }
 
-  function listInput(before?: number) {
+  function listInput(before?: number, cursor?: string) {
     return {
       source: source(),
       ...(scope() === "session" && props.sessionID !== undefined ? { sessionID: props.sessionID } : {}),
@@ -94,7 +94,12 @@ export function LogView(props: {
       ...(filter().trim() === "" ? {} : { query: filter().trim() }),
       limit: 50,
       ...(before === undefined ? {} : { before }),
+      ...(cursor === undefined ? {} : { cursor }),
     }
+  }
+
+  function isV2(): boolean {
+    return status()?.format === "v2"
   }
 
   async function refreshStatus(): Promise<void> {
@@ -117,8 +122,10 @@ export function LogView(props: {
     listAbort = controller
     setLoading(true)
     try {
-      const before = mode === "more" ? entries().at(-1)?.offset : undefined
-      const result: ListResponse = await api().list(listInput(before), controller.signal)
+      const last = mode === "more" ? entries().at(-1) : undefined
+      const before = last?.cursor === undefined ? last?.offset : undefined
+      const cursor = last?.cursor
+      const result: ListResponse = await api().list(listInput(before, cursor), controller.signal)
       if (generation !== listGeneration) return
       setIndexing(result.indexing)
       setError(result.error ?? undefined)
@@ -128,8 +135,8 @@ export function LogView(props: {
         setHasMore(result.hasMore)
         setCursor(0)
       } else if (mode === "more") {
-        const known = new Set(entries().map((entry) => entry.offset))
-        const next = [...entries(), ...result.entries.filter((entry) => !known.has(entry.offset))]
+        const known = new Set(entries().map(summaryKey))
+        const next = [...entries(), ...result.entries.filter((entry) => !known.has(summaryKey(entry)))]
         setEntries(next.slice(0, 200))
         setHasMore(result.hasMore && next.length < 200)
       } else if (!result.indexing && result.records === 0 && result.entries.length === 0) {
@@ -140,19 +147,27 @@ export function LogView(props: {
         setCursor(0)
       } else {
         const current = entries()
-        const currentNewest = current[0]?.offset ?? -1
-        const nextNewest = result.entries[0]?.offset ?? -1
-        const known = new Set(current.map((entry) => entry.offset))
-        const fresh = result.entries.filter((entry) => !known.has(entry.offset))
-        // A newer index that starts behind the current one belongs to a
-        // rotated or truncated file: replace instead of merging stale rows.
-        const merged =
-          nextNewest !== -1 && currentNewest !== -1 && nextNewest < currentNewest
-            ? [...result.entries]
-            : [...fresh, ...current].slice(0, 200)
-        setEntries(merged)
-        if (result.hasMore) setHasMore(true)
-        setCursor((value) => Math.min(value, Math.max(0, merged.length - 1)))
+        const paged = result.entries[0]?.cursor !== undefined || current[0]?.cursor !== undefined
+        if (paged) {
+          const merged = mergeSummaries(current, result.entries)
+          setEntries(merged)
+          if (result.hasMore) setHasMore(true)
+          setCursor((value) => Math.min(value, Math.max(0, merged.length - 1)))
+        } else {
+          const currentNewest = current[0]?.offset ?? -1
+          const nextNewest = result.entries[0]?.offset ?? -1
+          const known = new Set(current.map((entry) => entry.offset))
+          const fresh = result.entries.filter((entry) => !known.has(entry.offset))
+          // A newer index that starts behind the current one belongs to a
+          // rotated or truncated file: replace instead of merging stale rows.
+          const merged =
+            nextNewest !== -1 && currentNewest !== -1 && nextNewest < currentNewest
+              ? [...result.entries]
+              : [...fresh, ...current].slice(0, 200)
+          setEntries(merged)
+          if (result.hasMore) setHasMore(true)
+          setCursor((value) => Math.min(value, Math.max(0, merged.length - 1)))
+        }
       }
       if (result.indexing) {
         // Do not wait for the two-second live poll while the first page is
@@ -241,7 +256,15 @@ export function LogView(props: {
     detailAbort = controller
     setDetailLoading(true)
     try {
-      const result = await api().read({ source: source(), offset: entry.offset, bytes: entry.bytes }, controller.signal)
+      const result = await api().read(
+        {
+          source: source(),
+          ...(entry.key === undefined ? {} : { key: entry.key }),
+          offset: entry.offset,
+          bytes: entry.bytes,
+        },
+        controller.signal,
+      )
       if (result.stale) {
         toast("the log changed under the viewer; refreshing", "warning")
         setDetail(undefined)
@@ -294,7 +317,7 @@ export function LogView(props: {
   }
 
   function rotateLabel(value: number): string {
-    return value === 0 ? "off" : formatBytes(value)
+    return value === 0 ? (isV2() ? "no budget" : "off") : formatBytes(value)
   }
 
   function warningLabel(warning: string): string {
@@ -317,7 +340,23 @@ export function LogView(props: {
       toast("maintenance is disabled in the configuration", "warning")
       return
     }
-    const what = target === "current" ? "the current log" : target === "backup" ? "the rotated backup" : "the current log and its backup"
+    if (isV2() && target === "backup") {
+      toast("the v2 store has no rotated backup", "warning")
+      return
+    }
+    if (isV2() && target === "current" && props.sessionID === undefined) {
+      toast("open a session to delete its log", "warning")
+      return
+    }
+    const what = isV2()
+      ? target === "current"
+        ? "this session's log"
+        : "all session logs"
+      : target === "current"
+        ? "the current log"
+        : target === "backup"
+          ? "the rotated backup"
+          : "the current log and its backup"
     const confirmed = await props.ctx.ui.dialog.confirm({
       title: "Delete the prompt log?",
       message: `This removes ${what}. The action cannot be undone.`,
@@ -325,7 +364,7 @@ export function LogView(props: {
     })
     if (confirmed !== true) return
     try {
-      const result = await api().truncate(target)
+      const result = await api().truncate(target, isV2() ? props.sessionID : undefined)
       toast(`removed ${formatBytes(result.bytesFreed)}`, "success")
       setDetail(undefined)
       setDetailOffset(0)
@@ -337,6 +376,10 @@ export function LogView(props: {
   }
 
   async function rotate(): Promise<void> {
+    if (isV2()) {
+      toast("the v2 store is per session; rotation is replaced by retention", "warning")
+      return
+    }
     if (status()?.settings.maintenance === false) {
       toast("maintenance is disabled in the configuration", "warning")
       return
@@ -388,7 +431,9 @@ export function LogView(props: {
           value: "http",
         },
         {
-          title: `Rotation: ${rotateLabel(current.settings.rotateBytes.value)} (${origin(current.settings.rotateBytes)})`,
+          title: `${isV2() ? "Disk budget" : "Rotation"}: ${rotateLabel(current.settings.rotateBytes.value)} (${origin(
+            current.settings.rotateBytes,
+          )})`,
           value: "rotate",
         },
         { title: "Reset to the configuration file", value: "reset" },
@@ -416,9 +461,12 @@ export function LogView(props: {
     }
 
     const value = await props.ctx.ui.dialog.select<number | false>({
-      title: "Rotate the log at",
+      title: isV2() ? "Retention disk budget" : "Rotate the log at",
       current: current.settings.rotateBytes.value === 0 ? false : current.settings.rotateBytes.value,
-      options: ROTATE_PRESETS.map((preset) => ({ title: preset.title, value: preset.value })),
+      options: ROTATE_PRESETS.map((preset) => ({
+        title: preset.value === false ? (isV2() ? "No budget" : "Never rotate") : preset.title,
+        value: preset.value,
+      })),
     })
     if (value !== undefined) await applySettings({ rotateBytes: value })
   }
@@ -440,6 +488,10 @@ export function LogView(props: {
   }
 
   function toggleSource(): void {
+    if (isV2()) {
+      toast("the v2 store has no rotated backup", "info")
+      return
+    }
     setSource(source() === "current" ? "backup" : "current")
   }
 
@@ -469,16 +521,20 @@ export function LogView(props: {
       `Prompt log${props.sessionID === undefined ? " · all sessions" : ""} · ${path}`,
       current === undefined
         ? "waiting for the prompt logger rpc…"
-        : `size ${formatBytes(current.file.bytes)} · backup ${formatBytes(current.backup.bytes)} · records ${index?.entries ?? 0}${
-            index?.state === "scanning" ? " (indexing…)" : ""
-          }${index?.capped === true ? " (capped)" : ""}`,
+        : isV2()
+          ? `size ${formatBytes(current.file.bytes)} · ${index?.entries ?? 0} requests${
+              index?.state === "scanning" ? " (indexing…)" : ""
+            }${index?.capped === true ? " (capped)" : ""}`
+          : `size ${formatBytes(current.file.bytes)} · backup ${formatBytes(current.backup.bytes)} · records ${index?.entries ?? 0}${
+              index?.state === "scanning" ? " (indexing…)" : ""
+            }${index?.capped === true ? " (capped)" : ""}`,
       settings === undefined
-        ? `scope ${scope()} · source ${source()} · type ${type()} · live ${live() ? "on" : "off"}`
-        : `scope ${scope()} · source ${source()} · type ${type()} · live ${live() ? "on" : "off"}${
+        ? `scope ${scope()} · type ${type()} · live ${live() ? "on" : "off"}`
+        : `scope ${scope()} · ${isV2() ? "" : `source ${source()} · `}type ${type()} · live ${live() ? "on" : "off"}${
             filter() === "" ? "" : ` · filter “${filter()}”`
           } · logging ${settings.enabled.value ? "on" : "off"} (${settings.enabled.origin}) · http ${
             settings.http.value ? "on" : "off"
-          } · rotate ${rotateLabel(settings.rotateBytes.value)}`,
+          } · ${isV2() ? "budget" : "rotate"} ${rotateLabel(settings.rotateBytes.value)}`,
     ]
     return lines.map((line) => displayText(line, 800))
   })
@@ -500,11 +556,26 @@ export function LogView(props: {
     return [...new Set(warnings)].map((warning) => displayText(warning, 800))
   })
 
-  const listFooter = createMemo(() =>
-    help()
-      ? "j/k move · g/G first/last · enter open · n more · s source · a scope · t type · f filter · l live · r rotate · x truncate · b backup · R refresh · c settings · esc close"
-      : "j/k move · enter open · n more · ? help · esc close",
-  )
+  const listFooter = createMemo(() => {
+    if (!help()) return "j/k move · enter open · n more · ? help · esc close"
+    return isV2()
+      ? `j/k move · g/G first/last · enter open · n more · a scope · t type · f filter · l live · x delete session · R refresh · c settings · esc close`
+      : `j/k move · g/G first/last · enter open · n more · s source · a scope · t type · f filter · l live · r rotate · x truncate · b backup · R refresh · c settings · esc close`
+  })
+
+  const helpLines = createMemo(() => [
+    "j/k or arrows move the cursor; g/G jump to the ends.",
+    "Enter opens the assembled prompt, the messages and the raw HTTP body.",
+    "n loads older entries; the viewer keeps at most 200 in memory.",
+    isV2()
+      ? "a shows all sessions; t cycles the record type. The v2 store has no rotated backup."
+      : "s switches to the rotated backup; a shows all sessions; t cycles the record type.",
+    "f filters metadata; it never searches prompt content.",
+    isV2()
+      ? "x deletes this session's log, shift+x deletes every session log, and c opens settings. Retention prunes the store instead of rotating a file."
+      : "r rotates now, x truncates the current log, b deletes the backup, c opens settings.",
+    "The log contains unredacted prompts. Treat a screenshot or a copy as sensitive data.",
+  ])
 
   props.ctx.keymap.layer(() => {
     const command = (id: string, title: string, bind: string, run: () => void | Promise<void>) => ({ id, title, bind, run })
@@ -629,17 +700,7 @@ export function LogView(props: {
             <For each={warningLines()}>{(line) => <text fg={color("warning")}>warning: {line}</text>}</For>
             <text fg={color("muted")}>{""}</text>
             <Show when={help()}>
-              <For
-                each={[
-                  "j/k or arrows move the cursor; g/G jump to the ends.",
-                  "Enter opens the assembled prompt, the messages and the raw HTTP body.",
-                  "n loads older entries; the viewer keeps at most 200 in memory.",
-                  "s switches to the rotated backup; a shows all sessions; t cycles the record type.",
-                  "f filters metadata; it never searches prompt content.",
-                  "r rotates now, x truncates the current log, b deletes the backup, c opens settings.",
-                  "The log contains unredacted prompts. Treat a screenshot or a copy as sensitive data.",
-                ]}
-              >
+              <For each={helpLines()}>
                 {(line) => <text fg={color("muted")}>{line}</text>}
               </For>
               <text fg={color("muted")}>{""}</text>
