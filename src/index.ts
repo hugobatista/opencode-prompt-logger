@@ -11,8 +11,20 @@ import {
 } from "./core"
 import { EVENT_COALESCE_MS } from "./log/limits"
 import { rotateLog, truncateLog } from "./log/maintain"
+import { inspectPath, resolveLogDirectory, type PathWarning } from "./log/paths"
 import { LogError, clearReadCache, fileStatus, listLog, readLog, searchLog } from "./log/read"
 import { invalidateIndex, indexInfo, isArmed } from "./log/scan"
+import {
+  createV2Writer,
+  invalidateV2,
+  isV2Armed,
+  resolveRetention,
+  v2Delete,
+  v2List,
+  v2Prune,
+  v2Read,
+  v2Status,
+} from "./log/v2"
 import {
   CONTRACT_VERSION,
   PromptLogger,
@@ -47,6 +59,7 @@ type EventSink = { emit: (name: "changed", data: ChangedEvent) => Promise<void> 
 type ErrorContext = {
   error: (type: "io" | "not_found" | "bad_request" | "forbidden", message: string, data: {}) => unknown
 }
+type LogFormat = "v1" | "v2"
 
 function rpcFailure(context: ErrorContext, error: unknown): never {
   if (error instanceof LogError) {
@@ -64,7 +77,23 @@ function sizeOf(file: string): number {
 }
 
 function originOf(options: Options): "config" | "default" {
-  return options.file === undefined || options.file === "" ? "default" : "config"
+  const configuredFile = options.file !== undefined && options.file !== ""
+  const configuredDirectory = options.directory !== undefined && options.directory !== ""
+  return configuredDirectory || configuredFile ? "config" : "default"
+}
+
+function emptyFile(path: string) {
+  return {
+    path,
+    exists: false,
+    bytes: 0,
+    mtimeMs: null,
+    regular: false,
+    symlink: false,
+    mode: null,
+    directoryMode: null,
+    warnings: [] as readonly PathWarning[],
+  }
 }
 
 /**
@@ -91,18 +120,23 @@ function validSettingsInput(input: UpdateSettingsRequest): boolean {
  * and the `http.request` body is the provider-level payload after lowering.
  * Both are read-only observations; nothing is rewritten.
  *
- * The same setup serves the viewer RPC. It stays registered when logging is
- * disabled, so the UI can still inspect the existing log and turn logging back
- * on. Hooks are always present and gated by a boolean; a disabled plugin does
- * no work on the request path.
+ * v1 is the legacy single NDJSON file (`file`). v2 is the per-session store
+ * (`directory`): message/system dedupe, one request line per model call and
+ * the raw HTTP body as a gzip/binary blob. The viewer RPC is registered even
+ * when logging is disabled.
  */
 export default Plugin.define({
   id: "prompt-logger",
   async setup(ctx) {
     const options = (ctx.options ?? {}) as Options
-    const file = resolveFile(options, ctx.location?.directory)
-    const backup = `${file}.1`
+    const configuredFile = options.file !== undefined && options.file !== ""
+    const configuredDirectory = options.directory !== undefined && options.directory !== ""
+    const format: LogFormat = configuredFile && !configuredDirectory ? "v1" : "v2"
+    const file = format === "v1" ? resolveFile(options, ctx.location?.directory) : ""
+    const root = format === "v2" ? resolveLogDirectory(configuredDirectory ? options.directory : undefined, ctx.location?.directory) : ""
+    const backup = format === "v1" ? `${file}.1` : ""
     const maintenance = options.maintenance !== false
+    const mode = options.mode === "http" || options.mode === "assembled" ? options.mode : "both"
 
     let overrides: SettingsOverrides = {}
     try {
@@ -120,8 +154,8 @@ export default Plugin.define({
 
     const notify = (reason: ChangedReason): void => {
       // Without a viewer there is nobody to notify; the first viewer builds
-      // the index from the file and does not need a replay of past writes.
-      if (!isArmed(file)) return
+      // its page from disk and does not need a replay of past writes.
+      if (format === "v1" ? !isArmed(file) : !isV2Armed(root)) return
       pendingReason = reason
       if (notifyTimer !== null) return
       notifyTimer = setTimeout(() => {
@@ -129,86 +163,206 @@ export default Plugin.define({
         const pending = pendingReason
         pendingReason = null
         if (events === null || pending === null) return
+        const size = format === "v1" ? sizeOf(file) : 0
         void events
-          .emit("changed", { file, size: sizeOf(file), reason: pending, at: new Date().toISOString() })
+          .emit("changed", { file: format === "v1" ? file : root, size, reason: pending, at: new Date().toISOString() })
           .catch(() => {})
       }, EVENT_COALESCE_MS)
       ;(notifyTimer as { unref?: () => void }).unref?.()
     }
 
-    const write = createWriter(file, () => effective.rotateBytes, {
-      observe: (written) => {
-        lastWriteAt = written.at
-        lastWriteError = null
-        // Until a viewer opens, the hot path does not even schedule an event.
-        if (!isArmed(file)) return
-        if (written.rotated) {
-          // The new file is indexed from disk by the next viewer refresh; its
-          // offsets are never inferred from a concurrent writer's stat.
-          invalidateIndex(file)
-          invalidateIndex(backup)
-          clearReadCache()
-          notify("rotate")
-        } else {
-          notify("append")
-        }
-      },
-      onError: (error) => {
-        lastWriteError = error
-        notify("error")
-      },
-    })
+    const reportError = (error: unknown): void => {
+      lastWriteError = {
+        at: new Date().toISOString(),
+        message: error instanceof Error ? error.message : String(error),
+      }
+      notify("error")
+    }
+
+    const write =
+      format === "v1"
+        ? createWriter(file, () => effective.rotateBytes, {
+            observe: (written) => {
+              lastWriteAt = written.at
+              lastWriteError = null
+              if (!isArmed(file)) return
+              if (written.rotated) {
+                invalidateIndex(file)
+                invalidateIndex(backup)
+                clearReadCache()
+                notify("rotate")
+              } else {
+                notify("append")
+              }
+            },
+            onError: (error) => {
+              lastWriteError = error
+              notify("error")
+            },
+          })
+        : null
+
+    const v2 =
+      format === "v2"
+        ? createV2Writer(root, {
+            onWrite: (written) => {
+              lastWriteAt = written.at
+              lastWriteError = null
+              notify("append")
+            },
+            onError: reportError,
+          })
+        : null
 
     const registrations: Registration[] = []
     for (const kind of CONTEXT_KINDS) {
       registrations.push(
         await ctx.session.hook(kind, (event) => {
           if (!effective.enabled) return
-          write(assembledRecord(kind, event))
+          if (format === "v1") {
+            write?.(assembledRecord(kind, event))
+            return
+          }
+          if (mode !== "http") v2?.writeAssembled(kind, event)
         }),
       )
     }
     registrations.push(
       await ctx.session.hook("http.request", async (event) => {
         if (!effective.enabled || !effective.http) return
-        write(await httpRecord(event))
+        if (format === "v1") {
+          write?.(await httpRecord(event))
+          return
+        }
+        if (mode !== "assembled") await v2?.writeHttp(event)
       }),
     )
+
+    const prune = (): void => {
+      if (format !== "v2" || v2 === null || !effective.enabled) return
+      try {
+        v2Prune(root, resolveRetention(options, effective.rotateBytes), v2.active)
+      } catch (error) {
+        console.error(`prompt-logger: v2 retention failed: ${String(error)}`)
+      }
+    }
+    let pruneTimer: ReturnType<typeof setInterval> | null = null
+    let initialPrune: ReturnType<typeof setTimeout> | null = null
+    if (format === "v2") {
+      initialPrune = setTimeout(prune, 5_000)
+      ;(initialPrune as { unref?: () => void }).unref?.()
+      pruneTimer = setInterval(prune, 60 * 60 * 1000)
+      ;(pruneTimer as { unref?: () => void }).unref?.()
+    }
 
     const registration = await ctx.rpc
       .register(PromptLogger, {
         status: async (): Promise<StatusResponse> => {
           const settings = settingsView(options, overrides)
+          if (format === "v1") {
+            return {
+              version: CONTRACT_VERSION,
+              format: "v1",
+              file: fileStatus(file),
+              backup: fileStatus(backup),
+              settings: {
+                enabled: settings.enabled,
+                http: settings.http,
+                rotateBytes: settings.rotateBytes,
+                file: { value: file, origin: originOf(options) },
+                maintenance,
+              },
+              index: indexInfo(file),
+              lastWriteAt,
+              lastWriteError,
+            }
+          }
+
+          const info = v2Status(root)
+          const state = inspectPath(root)
+          const stats = (() => {
+            try {
+              return statSync(root)
+            } catch {
+              return null
+            }
+          })()
           return {
             version: CONTRACT_VERSION,
-            file: fileStatus(file),
-            backup: fileStatus(backup),
+            format: "v2",
+            file: {
+              path: root,
+              exists: stats !== null,
+              bytes: info.bytes,
+              mtimeMs: stats?.mtimeMs ?? null,
+              regular: stats?.isDirectory() ?? false,
+              symlink: state.symlink,
+              mode: state.mode,
+              directoryMode: state.directoryMode,
+              warnings: info.warnings,
+            },
+            backup: emptyFile(`${root}_backup`),
             settings: {
               enabled: settings.enabled,
               http: settings.http,
               rotateBytes: settings.rotateBytes,
-              file: { value: file, origin: originOf(options) },
+              file: { value: root, origin: originOf(options) },
               maintenance,
             },
-            index: indexInfo(file),
+            index: {
+              armed: true,
+              state: "warm",
+              entries: info.requests,
+              scannedTo: info.requestBytes,
+              size: info.requestBytes,
+              capped: false,
+              lastScanMs: info.lastScanMs,
+              error: info.error,
+            },
             lastWriteAt,
             lastWriteError,
           }
         },
 
         list: async (input): Promise<ListResponse> => {
+          if (format === "v2") {
+            const result = v2List(root, input as ListRequest)
+            return { ...result, warnings: [] }
+          }
           return listLog(file, input as ListRequest)
         },
 
         read: async (input, context): Promise<ReadResponse> => {
           try {
-            return await readLog(file, input as ReadRequest)
+            if (format === "v2") {
+              const key = (input as ReadRequest).key
+              if (key === undefined) {
+                return context.error("bad_request", "a v2 read needs a key", {}) as never
+              }
+              const result = v2Read(root, key, (input as ReadRequest).maxBytes)
+              if (result.notFound) return context.error("not_found", "log entry not found", {}) as never
+              return {
+                record: result.record,
+                bytes: result.bytes,
+                truncated: result.truncated,
+                stale: result.stale,
+                parseError: result.parseError,
+              }
+            }
+            const legacy = input as ReadRequest
+            if (legacy.offset === undefined || legacy.bytes === undefined) {
+              return context.error("bad_request", "a v1 read needs offset and bytes", {}) as never
+            }
+            return await readLog(file, legacy as ReadRequest & { offset: number; bytes: number })
           } catch (error) {
             return rpcFailure(context, error)
           }
         },
 
         search: async (input, context): Promise<SearchResponse> => {
+          if (format === "v2") {
+            return context.error("bad_request", "content search is not available for the v2 store yet", {}) as never
+          }
           try {
             return await searchLog(file, input as SearchRequest, context.signal)
           } catch (error) {
@@ -220,6 +374,15 @@ export default Plugin.define({
           if (!maintenance) return context.error("forbidden", "maintenance is disabled", {}) as never
           try {
             const request = input as TruncateRequest
+            if (format === "v2") {
+              if (request.target === "current" && request.sessionID === undefined) {
+                return context.error("bad_request", "sessionID is required for a v2 truncate", {}) as never
+              }
+              const bytesFreed = v2Delete(root, request.target, request.sessionID)
+              invalidateV2(root)
+              notify("truncate")
+              return { target: request.target, bytesFreed }
+            }
             const result = await truncateLog(file, request.target)
             notify("truncate")
             return result
@@ -230,6 +393,7 @@ export default Plugin.define({
 
         rotate: async (_input, context): Promise<RotateResponse> => {
           if (!maintenance) return context.error("forbidden", "maintenance is disabled", {}) as never
+          if (format === "v2") return { rotated: false, bytes: 0 }
           try {
             const result = await rotateLog(file)
             notify("rotate")
@@ -251,7 +415,9 @@ export default Plugin.define({
             return context.error("io", "could not persist settings", {}) as never
           }
           overrides = next
+          const wasEnabled = effective.enabled
           effective = mergeSettings(options, overrides)
+          if (!wasEnabled && effective.enabled) prune()
           return { overrides, effective }
         },
 
@@ -263,7 +429,9 @@ export default Plugin.define({
             return context.error("io", "could not reset settings", {}) as never
           }
           overrides = {}
+          const wasEnabled = effective.enabled
           effective = mergeSettings(options, overrides)
+          if (!wasEnabled && effective.enabled) prune()
           return { overrides, effective }
         },
       })
@@ -279,6 +447,9 @@ export default Plugin.define({
         clearTimeout(notifyTimer)
         notifyTimer = null
       }
+      if (pruneTimer !== null) clearInterval(pruneTimer)
+      if (initialPrune !== null) clearTimeout(initialPrune)
+      if (format === "v2") invalidateV2(root)
       await registration?.dispose()
       for (const hook of registrations) await hook.dispose()
     }

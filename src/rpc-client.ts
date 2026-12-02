@@ -59,8 +59,15 @@ export function promptLogApi(client: OpenCodeClient, location?: RpcLocation) {
       return rpc.search(clampSearch(input), options(signal)) as Promise<SearchResponse>
     },
 
-    truncate(target: "current" | "backup" | "all"): Promise<TruncateResponse> {
-      return rpc.truncate({ target, confirm: true }, options()) as Promise<TruncateResponse>
+    truncate(target: "current" | "backup" | "all", sessionID?: string): Promise<TruncateResponse> {
+      return rpc.truncate(
+        {
+          target,
+          confirm: true,
+          ...(sessionID === undefined ? {} : { sessionID: boundedString(sessionID, 200) }),
+        },
+        options(),
+      ) as Promise<TruncateResponse>
     },
 
     rotate(): Promise<RotateResponse> {
@@ -113,12 +120,15 @@ function clampList(input: ListRequest): ListRequest {
     ...(input.before === undefined || !Number.isFinite(input.before)
       ? {}
       : { before: Math.max(0, Math.floor(input.before)) }),
+    ...(boundedString(input.cursor, 400) === undefined ? {} : { cursor: boundedString(input.cursor, 400) }),
   }
 }
 
 function clampRead(input: ReadRequest): ReadRequest {
+  const key = boundedString(input.key, 300)
   return {
     ...(input.source === undefined ? {} : { source: normalizeSource(input.source) }),
+    ...(key === undefined ? {} : { key }),
     offset: clampInteger(input.offset, 0, Number.MAX_SAFE_INTEGER, 0),
     bytes: clampInteger(input.bytes, 1, Number.MAX_SAFE_INTEGER, 1),
     maxBytes: clampMaxBytes(input.maxBytes),

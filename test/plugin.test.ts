@@ -1,5 +1,6 @@
 import { afterAll, describe, expect, test } from "bun:test"
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs"
+import { gzipSync } from "node:zlib"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import plugin from "../src/index"
@@ -352,6 +353,49 @@ describe("prompt-logger plugin", () => {
       type?: string
     }
     expect(result.type).toBe("forbidden")
+  })
+
+  test("writes and reads the v2 per-session store", async () => {
+    const root = join(ROOT, "v2-store")
+    const harness = await createHarness({ directory: root, http: true })
+    await harness.run("context", contextEvent("ses_v2"))
+    await harness.run("http.request", {
+      kind: "primary",
+      sessionID: "ses_v2",
+      agent: "plan",
+      model: { providerID: "anthropic", id: "claude-sonnet-4-6" },
+      request: new Request("https://api.example.com/v1/messages", {
+        method: "POST",
+        headers: { "content-encoding": "gzip", "content-type": "application/json" },
+        body: gzipSync(Buffer.from(JSON.stringify({ messages: [{ role: "user", content: "hello" }] }))),
+      }),
+    })
+
+    const status = (await harness.call("status")) as StatusResponse
+    expect(status.format).toBe("v2")
+    expect(status.file.path).toBe(root)
+    expect(status.settings.file.value).toBe(root)
+
+    const page = await waitList(harness, { sessionID: "ses_v2" })
+    expect(page.entries).toHaveLength(1)
+    expect(page.entries[0]?.type).toBe("assembled")
+    expect(page.entries[0]?.hasBody).toBe(true)
+    expect(page.entries[0]?.key).toBeString()
+
+    const read = (await harness.call("read", { key: page.entries[0]?.key })) as {
+      record: Record<string, unknown>
+    }
+    expect(read.record.type).toBe("assembled")
+    expect((read.record.http as Record<string, unknown>).body).toContain("hello")
+
+    const truncated = (await harness.call("truncate", {
+      target: "current",
+      sessionID: "ses_v2",
+      confirm: true,
+    })) as { bytesFreed: number }
+    expect(truncated.bytesFreed).toBeGreaterThan(0)
+    expect((await waitList(harness, { sessionID: "ses_v2" })).entries).toHaveLength(0)
+    await harness.cleanup()
   })
 
   test("rejects an invalid settings override without persisting it", async () => {

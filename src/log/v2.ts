@@ -12,7 +12,7 @@ import {
 } from "node:fs"
 import { join } from "node:path"
 import type { AssembledEvent, HttpEvent } from "../core"
-import { captureBody, decodeStoredBody, type BodyEncoding } from "./body"
+import { captureBodyBytes, decodeStoredBody, sliceUtf8, type BodyEncoding } from "./body"
 import { MAX_RECORD_BYTES, clampInteger, clampPage, normalizeSource } from "./limits"
 import { hardenDirectory, hardenFile, inspectPath } from "./paths"
 import { modelRef } from "./summary"
@@ -47,8 +47,8 @@ export function resolveRetention(
   const maxTotalBytes =
     configured === false
       ? Number.POSITIVE_INFINITY
-      : typeof configured === "number"
-        ? configured
+      : typeof configured === "number" && Number.isFinite(configured) && configured > 0
+        ? Math.floor(configured)
         : effectiveRotateBytes > 0
           ? effectiveRotateBytes
           : Number.POSITIVE_INFINITY
@@ -57,7 +57,8 @@ export function resolveRetention(
   return {
     maxTotalBytes,
     maxAgeDays: Number.isFinite(maxAgeDays) && maxAgeDays > 0 ? maxAgeDays : 0,
-    maxSessions: Number.isFinite(maxSessions) && maxSessions > 0 ? Math.floor(maxSessions) : 0,
+    maxSessions:
+      Number.isFinite(maxSessions) && maxSessions > 0 ? Math.floor(maxSessions) : Number.POSITIVE_INFINITY,
   }
 }
 
@@ -134,6 +135,16 @@ type Cache = {
 
 const caches = new Map<string, Cache>()
 const readCaches = new Map<string, MapCache>()
+const armedV2 = new Set<string>()
+
+/** A viewer has read from this store; writes may now emit change events. */
+export function armV2(root: string): void {
+  armedV2.add(root)
+}
+
+export function isV2Armed(root: string): boolean {
+  return armedV2.has(root)
+}
 
 type MapCache = {
   readonly systemsFile: string
@@ -180,13 +191,23 @@ function hashSet(file: string): Set<string> {
   }
 }
 
+const hardenedFiles = new Set<string>()
+
 function appendLines(file: string, lines: readonly string[]): void {
   if (lines.length === 0) return
   appendFileSync(file, lines.join("\n") + "\n", { mode: 0o600 })
-  hardenFile(file)
+  // The mode is applied when the file is created. Only a pre-existing file
+  // needs a chmod, and doing it once keeps the model-request path free of
+  // extra syscalls.
+  if (!hardenedFiles.has(file)) {
+    hardenFile(file)
+    hardenedFiles.add(file)
+  }
 }
 
 function ensureSessionRoot(root: string): string {
+  mkdirSync(root, { recursive: true, mode: 0o700 })
+  hardenDirectory(root)
   const dir = sessionsRoot(root)
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   hardenDirectory(dir)
@@ -201,6 +222,8 @@ function ensureSessionDir(root: string, sessionID: string): string {
   return dir
 }
 
+const PENDING_TTL_MS = 5 * 60 * 1000
+
 type SessionWriter = {
   readonly dir: string
   readonly requestsFile: string
@@ -209,7 +232,7 @@ type SessionWriter = {
   readonly bodiesDir: string
   knownSystems: Set<string> | null
   knownMessages: Set<string> | null
-  readonly pending: Map<string, string[]>
+  readonly pending: Map<string, Array<{ readonly id: string; readonly at: number }>>
 }
 
 export type V2Writer = {
@@ -231,6 +254,10 @@ function httpKind(kind: string): string {
 export function createV2Writer(root: string, options: V2WriterOptions = {}): V2Writer {
   const sessions = new Map<string, SessionWriter>()
   const active = new Set<string>()
+  // Keep the hot per-session hash sets bounded. A long-running server can see
+  // thousands of sessions; reloading a missing session from disk is cheap and
+  // only happens when that session is written again.
+  const MAX_CACHED_SESSIONS = 32
 
   const fail = (error: unknown): void => {
     try {
@@ -240,9 +267,32 @@ export function createV2Writer(root: string, options: V2WriterOptions = {}): V2W
     }
   }
 
+  const evict = (): void => {
+    if (sessions.size <= MAX_CACHED_SESSIONS) return
+    const now = Date.now()
+    for (const [id, writer] of sessions) {
+      let live = false
+      for (const [kind, queue] of writer.pending) {
+        while (queue.length > 0 && now - queue[0]!.at > PENDING_TTL_MS) queue.shift()
+        if (queue.length === 0) writer.pending.delete(kind)
+        else live = true
+      }
+      if (live) continue
+      sessions.delete(id)
+      return
+    }
+    // Every cached session has a request waiting for its HTTP body. Keep them;
+    // the map will shrink once those requests finish.
+  }
+
   const session = (sessionID: string): SessionWriter => {
     const existing = sessions.get(sessionID)
-    if (existing !== undefined) return existing
+    if (existing !== undefined) {
+      // Map insertion order doubles as an LRU.
+      sessions.delete(sessionID)
+      sessions.set(sessionID, existing)
+      return existing
+    }
     const dir = ensureSessionDir(root, sessionID)
     active.add(safeDirName(sessionID))
     const next: SessionWriter = {
@@ -256,6 +306,7 @@ export function createV2Writer(root: string, options: V2WriterOptions = {}): V2W
       pending: new Map(),
     }
     sessions.set(sessionID, next)
+    evict()
     return next
   }
 
@@ -317,7 +368,7 @@ export function createV2Writer(root: string, options: V2WriterOptions = {}): V2W
       appendLines(current.requestsFile, [line(request)])
 
       const queue = current.pending.get(httpKind(kind)) ?? []
-      queue.push(requestID)
+      queue.push({ id: requestID, at: Date.now() })
       // A provider error can leave a request without an HTTP counterpart. Keep
       // the queue bounded instead of retaining IDs for the process lifetime.
       if (queue.length > 16) queue.shift()
@@ -331,7 +382,7 @@ export function createV2Writer(root: string, options: V2WriterOptions = {}): V2W
   const writeHttp = async (event: HttpEvent): Promise<void> => {
     try {
       const current = session(event.sessionID)
-      const captured = await captureBody(event.request)
+      const captured = await captureBodyBytes(event.request)
       mkdirSync(current.bodiesDir, { recursive: true, mode: 0o700 })
       hardenDirectory(current.bodiesDir)
       const bodyFile = join(current.bodiesDir, `${captured.hash}.bin`)
@@ -343,8 +394,13 @@ export function createV2Writer(root: string, options: V2WriterOptions = {}): V2W
       }
 
       const queue = current.pending.get(event.kind) ?? []
-      const requestID = queue.shift() ?? randomUUID()
-      current.pending.set(event.kind, queue)
+      const now = Date.now()
+      // A failed request can leave an assembled ID behind. Do not pair a new
+      // body with a stale request from minutes ago.
+      while (queue.length > 0 && now - queue[0]!.at > PENDING_TTL_MS) queue.shift()
+      const requestID = queue.shift()?.id ?? randomUUID()
+      if (queue.length === 0) current.pending.delete(event.kind)
+      else current.pending.set(event.kind, queue)
       const at = new Date().toISOString()
       const request: V2HttpLine = {
         v: V2,
@@ -360,9 +416,9 @@ export function createV2Writer(root: string, options: V2WriterOptions = {}): V2W
         bodyEncoding: captured.encoding,
         contentType: captured.contentType,
         bodyBytes: captured.bodyBytes,
-        decodedBytes: captured.decodedBytes,
+        decodedBytes: null,
         ...(captured.truncated ? { truncated: true as const } : {}),
-        bytes: captured.decodedBytes ?? captured.bodyBytes,
+        bytes: captured.bodyBytes,
       }
       appendLines(current.requestsFile, [line(request)])
       options.onWrite?.({ at })
@@ -471,7 +527,10 @@ function parseRequestFile(file: string, sessionDirName: string): Map<string, V2E
 
 export function invalidateV2(root: string): void {
   caches.delete(root)
-  readCaches.delete(root)
+  const prefix = join(root, "")
+  for (const key of readCaches.keys()) {
+    if (key.startsWith(prefix)) readCaches.delete(key)
+  }
 }
 
 export function ensureV2(root: string): Cache {
@@ -583,6 +642,7 @@ export type V2ListOutput = {
 }
 
 export function v2List(root: string, input: V2ListInput): V2ListOutput {
+  armV2(root)
   const cache = ensureV2(root)
   const source = normalizeSource(input.source)
   if (source === "backup") {
@@ -641,17 +701,29 @@ export function v2List(root: string, input: V2ListInput): V2ListOutput {
 
 function mapCache(root: string, sessionDirName: string): MapCache {
   const key = join(root, sessionDirName)
-  let cache = readCaches.get(key)
-  if (cache === undefined) {
-    cache = {
-      systemsFile: join(sessionDir(root, sessionDirName), SYSTEMS_FILE),
-      messagesFile: join(sessionDir(root, sessionDirName), MESSAGES_FILE),
-      systemsSize: -1,
-      messagesSize: -1,
-      systems: null,
-      messages: null,
-    }
-    readCaches.set(key, cache)
+  const existing = readCaches.get(key)
+  if (existing !== undefined) {
+    // Map insertion order doubles as an LRU.
+    readCaches.delete(key)
+    readCaches.set(key, existing)
+    return existing
+  }
+  const cache: MapCache = {
+    systemsFile: join(sessionDir(root, sessionDirName), SYSTEMS_FILE),
+    messagesFile: join(sessionDir(root, sessionDirName), MESSAGES_FILE),
+    systemsSize: -1,
+    messagesSize: -1,
+    systems: null,
+    messages: null,
+  }
+  readCaches.set(key, cache)
+  // Message and system maps can be large. Keep only the sessions the viewer is
+  // actively reading; the next read reloads from disk.
+  const MAX_READ_CACHES = 8
+  while (readCaches.size > MAX_READ_CACHES) {
+    const oldest = readCaches.keys().next().value
+    if (oldest === undefined) break
+    readCaches.delete(oldest)
   }
   return cache
 }
@@ -717,6 +789,7 @@ export type V2ReadOutput = {
 }
 
 export function v2Read(root: string, key: string, maxBytes: number = MAX_RECORD_BYTES): V2ReadOutput {
+  armV2(root)
   const cache = ensureV2(root)
   const entry = cache.byKey.get(key)
   if (entry === undefined) {
@@ -726,14 +799,27 @@ export function v2Read(root: string, key: string, maxBytes: number = MAX_RECORD_
   const maps = entry.assembled === null ? null : mapsFor(root, entry.sessionDir)
   const max = clampInteger(maxBytes, 1024, MAX_RECORD_BYTES, MAX_RECORD_BYTES)
 
-  const system = entry.assembled === null || maps === null ? [] : (maps.systems.get(entry.assembled.systemHash) ?? [])
+  let system = entry.assembled === null || maps === null ? [] : (maps.systems.get(entry.assembled.systemHash) ?? [])
   const messages: unknown[] = []
   let used = Buffer.byteLength(JSON.stringify(system), "utf8")
   let truncated = false
+  if (used > max) {
+    // A pathological system prompt must still respect the record cap. Keep
+    // its serialized prefix so the viewer can show what the model received.
+    const text = sliceUtf8(JSON.stringify(system), Math.max(0, max - 64))
+    system = [{ type: "text", text }]
+    used = Buffer.byteLength(text, "utf8")
+    truncated = true
+  }
   if (entry.assembled !== null && maps !== null) {
     for (const hash of entry.assembled.messageHashes) {
       const message = maps.messages.get(hash)
-      if (message === undefined) continue
+      if (message === undefined) {
+        // A message line can be missing after a crash or a partial prune; the
+        // request is still readable, but it is incomplete.
+        truncated = true
+        continue
+      }
       const size = Buffer.byteLength(JSON.stringify(message), "utf8")
       if (used + size > max) {
         truncated = true
@@ -742,7 +828,6 @@ export function v2Read(root: string, key: string, maxBytes: number = MAX_RECORD_
       messages.push(message)
       used += size
     }
-    if (used >= max) truncated = true
   }
 
   let http: Record<string, unknown> | null = null
@@ -758,21 +843,34 @@ export function v2Read(root: string, key: string, maxBytes: number = MAX_RECORD_
     } else {
       const decoded = decodeStoredBody(stored, entry.http.bodyEncoding)
       let body = decoded.text
+      let bodyBase64 = decoded.base64
       let bodyTruncated = entry.http.truncated === true
-      if (body !== null && used + body.length > max) {
-        body = body.slice(0, Math.max(0, max - used))
-        bodyTruncated = true
+      const remaining = Math.max(0, max - used)
+      if (body !== null) {
+        const bodyBytes = Buffer.byteLength(body, "utf8")
+        if (bodyBytes > remaining) {
+          body = sliceUtf8(body, remaining)
+          bodyTruncated = true
+        }
+      } else if (bodyBase64 !== null) {
+        const kept = Math.min(bodyBase64.length, remaining)
+        if (kept < bodyBase64.length) {
+          bodyBase64 = bodyBase64.slice(0, kept)
+          bodyTruncated = true
+        }
       }
       http = {
         url: entry.http.url,
         ...(body === null ? {} : { body }),
-        ...(decoded.base64 === null ? {} : { bodyBase64: decoded.base64 }),
+        ...(bodyBase64 === null ? {} : { bodyBase64 }),
         bodyEncoding: entry.http.bodyEncoding,
         ...(entry.http.contentType === undefined ? {} : { contentType: entry.http.contentType }),
         bodyBytes: entry.http.bodyBytes,
         ...(decoded.decodedBytes === null ? {} : { decodedBytes: decoded.decodedBytes }),
         ...(bodyTruncated ? { bodyTruncated: true } : {}),
       }
+      used += body === null ? (bodyBase64?.length ?? 0) : Buffer.byteLength(body, "utf8")
+      if (bodyTruncated) truncated = true
     }
   }
 
@@ -811,7 +909,7 @@ function storageBytes(root: string): number {
   const now = Date.now()
   const key = `storage:${root}`
   const previous = storageCache.get(key)
-  if (previous !== undefined && now - previous.at < 5000) return previous.bytes
+  if (previous !== undefined && now - previous.at < 30_000) return previous.bytes
   let total = 0
   try {
     for (const session of readdirSync(sessionsRoot(root), { withFileTypes: true })) {
@@ -860,7 +958,15 @@ export function v2Status(root: string): V2Status {
   const bytes = storageBytes(root)
   const path = inspectPath(root)
   const warnings: string[] = []
+  let directory = false
+  try {
+    directory = statSync(root).isDirectory()
+  } catch {
+    // Missing root: the writer will create it on the next enabled request.
+  }
   if (process.platform !== "win32" && path.mode !== null && (path.mode & 0o077) !== 0) warnings.push("directory-permissions")
+  if (path.symlink) warnings.push("symlink")
+  if (path.exists && !directory) warnings.push("not-regular")
   return {
     bytes,
     sessions: cache.sessions.size,
@@ -919,6 +1025,14 @@ export function v2Delete(root: string, target: "current" | "backup" | "all", ses
 
 export type V2PruneResult = { readonly removed: number; readonly bytesFreed: number }
 
+/**
+ * A session that is still being written is left alone, but only for a grace
+ * period. The writer's `active` set lives for the whole process, so treating it
+ * as permanently pinned would make retention stop pruning every session that
+ * was used since startup.
+ */
+const ACTIVE_GRACE_MS = 15 * 60 * 1000
+
 export function v2Prune(root: string, retention: V2Retention, active: ReadonlySet<string>): V2PruneResult {
   let directories: string[] = []
   try {
@@ -931,7 +1045,6 @@ export function v2Prune(root: string, retention: V2Retention, active: ReadonlySe
 
   const sessions: Array<{ name: string; dir: string; mtime: number; bytes: number }> = []
   for (const name of directories) {
-    if (active.has(name)) continue
     const dir = join(sessionsRoot(root), name)
     let mtime = 0
     let bytes = 0
@@ -961,16 +1074,19 @@ export function v2Prune(root: string, retention: V2Retention, active: ReadonlySe
   const now = Date.now()
   const maxAge = retention.maxAgeDays * 24 * 60 * 60 * 1000
   let total = sessions.reduce((sum, session) => sum + session.bytes, 0)
+  let remaining = sessions.length
   let removed = 0
   let bytesFreed = 0
 
   for (const session of sessions) {
     const tooOld = maxAge > 0 && now - session.mtime > maxAge
-    const tooMany = sessions.length - removed > retention.maxSessions
+    const tooMany = remaining > retention.maxSessions
     const tooLarge = total > retention.maxTotalBytes
     if (!tooOld && !tooMany && !tooLarge) break
+    if (active.has(session.name) && now - session.mtime < ACTIVE_GRACE_MS) continue
     rmSync(session.dir, { recursive: true, force: true })
     total -= session.bytes
+    remaining -= 1
     bytesFreed += session.bytes
     removed += 1
   }

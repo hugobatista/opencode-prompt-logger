@@ -31,6 +31,7 @@ export type IndexView = {
 
 export type StatusResponse = {
   readonly version: number
+  readonly format: "v1" | "v2"
   readonly file: FileStatusView
   readonly backup: FileStatusView
   readonly settings: {
@@ -55,6 +56,7 @@ export type ListRequest = {
   readonly query?: string
   readonly limit?: number
   readonly before?: number
+  readonly cursor?: string
 }
 
 export type ListResponse = {
@@ -71,8 +73,9 @@ export type ListResponse = {
 
 export type ReadRequest = {
   readonly source?: LogSource
-  readonly offset: number
-  readonly bytes: number
+  readonly key?: string
+  readonly offset?: number
+  readonly bytes?: number
   readonly maxBytes?: number
 }
 
@@ -111,6 +114,8 @@ export type SearchResponse = {
 
 export type TruncateRequest = {
   readonly target: TruncateTarget
+  /** v2: the session whose directory is deleted by `current`. */
+  readonly sessionID?: string
   readonly confirm: true
 }
 
@@ -177,6 +182,11 @@ const summarySchema = {
     agent: nullableString,
     model: modelSchema,
     url: nullableString,
+    key: { type: "string" },
+    cursor: { type: "string" },
+    messages: { type: "number" },
+    bodyBytes: { type: "number" },
+    hasBody: { type: "boolean" },
   },
   required: ["offset", "bytes", "at", "type", "kind", "sessionID", "agent", "model", "url"],
   additionalProperties: false,
@@ -269,6 +279,7 @@ export const PromptLogger = Rpc.define({
         type: "object",
         properties: {
           version: { type: "number" },
+          format: { type: "string", enum: ["v1", "v2"] },
           file: fileStatusSchema,
           backup: fileStatusSchema,
           settings: {
@@ -301,7 +312,7 @@ export const PromptLogger = Rpc.define({
             ],
           },
         },
-        required: ["version", "file", "backup", "settings", "index", "lastWriteAt", "lastWriteError"],
+        required: ["version", "format", "file", "backup", "settings", "index", "lastWriteAt", "lastWriteError"],
         additionalProperties: false,
       },
       errors,
@@ -313,6 +324,7 @@ export const PromptLogger = Rpc.define({
           ...filtersSchema,
           limit: { type: "number" },
           before: { type: "number" },
+          cursor: { type: "string" },
         },
         additionalProperties: false,
       },
@@ -339,11 +351,13 @@ export const PromptLogger = Rpc.define({
         type: "object",
         properties: {
           source: sourceSchema,
+          key: { type: "string", maxLength: 300 },
           offset: { type: "number" },
           bytes: { type: "number" },
           maxBytes: { type: "number" },
         },
-        required: ["offset", "bytes"],
+        // Either `key` (v2) or `offset`+`bytes` (v1). The handler validates
+        // this: the RPC schema combinator cannot intersect anyOf branches.
         additionalProperties: false,
       },
       output: {
@@ -404,6 +418,7 @@ export const PromptLogger = Rpc.define({
         type: "object",
         properties: {
           target: { type: "string", enum: ["current", "backup", "all"] },
+          sessionID: { type: "string", maxLength: 200 },
           confirm: { type: "boolean", enum: [true] },
         },
         required: ["target", "confirm"],

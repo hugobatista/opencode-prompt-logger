@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, test } from "bun:test"
 import { basename, join } from "node:path"
-import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync } from "node:fs"
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { gzipSync } from "node:zlib"
 import {
@@ -43,6 +43,15 @@ function request(body: BodyInit, headers: Record<string, string> = {}) {
 
 async function flush(): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, 2))
+}
+
+function ageSession(dir: string, date: Date): void {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name)
+    if (entry.isDirectory()) ageSession(path, date)
+    else utimesSync(path, date, date)
+  }
+  utimesSync(dir, date, date)
 }
 
 describe("v2 writer", () => {
@@ -170,13 +179,69 @@ describe("v2 writer", () => {
 
     const oldDir = v2SessionDir(root, "ses_old")
     const old = new Date(Date.now() - 40 * 24 * 60 * 60 * 1000)
-    utimesSync(oldDir, old, old)
+    ageSession(oldDir, old)
 
     const active = new Set([basename(v2SessionDir(root, "ses_new"))])
     const result = v2Prune(root, { maxTotalBytes: 1, maxAgeDays: 0, maxSessions: 100 }, active)
     expect(result.removed).toBe(1)
     expect(existsSync(oldDir)).toBe(false)
     expect(v2List(root, { limit: 10 }).entries.map((entry) => entry.sessionID)).toEqual(["ses_new"])
+  })
+
+  test("does not pin an active session forever", async () => {
+    const root = join(ROOT, "prune-active")
+    const writer = createV2Writer(root, { onError: (error) => { throw error } })
+    await writer.writeAssembled("context", assembled("ses_idle", [{ role: "user", content: "idle" }]))
+    const dir = v2SessionDir(root, "ses_idle")
+    const old = new Date(Date.now() - 40 * 24 * 60 * 60 * 1000)
+    ageSession(dir, old)
+
+    const result = v2Prune(root, { maxTotalBytes: 1, maxAgeDays: 0, maxSessions: 100 }, writer.active)
+    expect(result.removed).toBe(1)
+    expect(existsSync(dir)).toBe(false)
+  })
+
+  test("caps a huge decoded body and flags the record as truncated", async () => {
+    const root = join(ROOT, "cap")
+    const writer = createV2Writer(root, { onError: (error) => { throw error } })
+    const payload = "x".repeat(4096)
+    await writer.writeHttp({
+      sessionID: "ses_cap",
+      agent: "plan",
+      model: { providerID: "anthropic", id: "claude" },
+      kind: "primary",
+      request: request(payload, { "content-type": "text/plain" }),
+    })
+    const entry = v2List(root, { limit: 1 }).entries[0]
+    const read = v2Read(root, entry?.key ?? "", 1024)
+    const http = (read.record as Record<string, unknown>).http as Record<string, unknown> | undefined
+    const body = (read.record as Record<string, unknown>).body as string | undefined
+    const text = http?.body ?? body
+    expect(typeof text).toBe("string")
+    expect((text as string).length).toBeLessThanOrEqual(1024)
+    expect(read.truncated).toBe(true)
+  })
+
+  test("caps a huge system prompt", async () => {
+    const root = join(ROOT, "system-cap")
+    const writer = createV2Writer(root, { onError: (error) => { throw error } })
+    writer.writeAssembled("context", assembled("ses_system", [], [{ type: "text", text: "s".repeat(4096) }]))
+    const entry = v2List(root, { limit: 1 }).entries[0]
+    const read = v2Read(root, entry?.key ?? "", 1024)
+    const system = (read.record as Record<string, unknown>).system as Array<{ text?: string }>
+    expect(read.truncated).toBe(true)
+    expect(system[0]?.text?.length ?? 0).toBeLessThanOrEqual(1024)
+  })
+
+  test("marks a record with a missing message line as truncated", async () => {
+    const root = join(ROOT, "missing")
+    const writer = createV2Writer(root, { onError: (error) => { throw error } })
+    writer.writeAssembled("context", assembled("ses_missing", [{ role: "user", content: "gone" }]))
+    const entry = v2List(root, { limit: 1 }).entries[0]
+    rmSync(join(v2SessionDir(root, "ses_missing"), "messages.ndjson"))
+    const read = v2Read(root, entry?.key ?? "")
+    expect(read.truncated).toBe(true)
+    expect((read.record as Record<string, unknown>).messages).toEqual([])
   })
 
   test("status reports storage and request counts", () => {

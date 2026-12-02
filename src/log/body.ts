@@ -22,8 +22,13 @@ export type CapturedBody = {
   readonly base64: string | null
 }
 
+export type CapturedBodyBytes = Omit<CapturedBody, "decodedBytes" | "text" | "base64">
+
 /** A single body is capped so one request cannot exhaust the server memory. */
 export const MAX_BODY_BYTES = 32 * 1024 * 1024
+
+/** A decompressed body is capped too: a small gzip stream can expand hugely. */
+export const MAX_DECODED_BYTES = 64 * 1024 * 1024
 
 function hasMagic(bytes: Buffer, magic: readonly number[]): boolean {
   if (bytes.length < magic.length) return false
@@ -57,15 +62,16 @@ function zstdDecompress(bytes: Buffer): Buffer | null {
 }
 
 function decompress(bytes: Buffer, encoding: BodyEncoding): Buffer | null {
+  const options = { maxOutputLength: MAX_DECODED_BYTES }
   switch (encoding) {
     case "identity":
       return bytes
     case "gzip":
-      return gunzipSync(bytes)
+      return gunzipSync(bytes, options)
     case "deflate":
-      return inflateSync(bytes)
+      return inflateSync(bytes, options)
     case "br":
-      return brotliDecompressSync(bytes)
+      return brotliDecompressSync(bytes, options)
     case "zstd":
       return zstdDecompress(bytes)
     default:
@@ -114,7 +120,35 @@ export function decodeStoredBody(bytes: Buffer, encoding: BodyEncoding): Decoded
   }
 }
 
+/** Keep the longest prefix of `text` that fits in `maxBytes` of UTF-8. */
+export function sliceUtf8(text: string, maxBytes: number): string {
+  if (maxBytes <= 0) return ""
+  const bytes = Buffer.from(text, "utf8")
+  if (bytes.length <= maxBytes) return text
+  let end = maxBytes
+  // Do not cut in the middle of a multi-byte sequence.
+  while (end > 0 && (bytes[end]! & 0xc0) === 0x80) end -= 1
+  return bytes.subarray(0, end).toString("utf8")
+}
+
 export async function captureBody(request: Request): Promise<CapturedBody> {
+  const captured = await captureBodyBytes(request)
+  const decoded = decodeStoredBody(captured.bytes, captured.encoding)
+  return {
+    ...captured,
+    decodedBytes: decoded.decodedBytes,
+    text: decoded.text,
+    base64: decoded.base64,
+  }
+}
+
+/**
+ * Read the request body as raw wire bytes, without decompressing or encoding
+ * it. The v2 writer stores the bytes as a blob and decodes only when a viewer
+ * opens the record, so the model-request path does not pay for a body it will
+ * not render.
+ */
+export async function captureBodyBytes(request: Request): Promise<CapturedBodyBytes> {
   let complete: Buffer
   try {
     const clone = request.clone()
@@ -134,23 +168,12 @@ export async function captureBody(request: Request): Promise<CapturedBody> {
   const bytes = truncated ? complete.subarray(0, MAX_BODY_BYTES) : complete
   const hash = createHash("sha256").update(complete).digest("hex")
 
-  let decoded: Buffer | null = null
-  try {
-    decoded = decompress(bytes, encoding)
-  } catch {
-    decoded = null
-  }
-
-  const text = decoded === null ? null : decodeUtf8(decoded)
   return {
     bytes,
     encoding,
     contentType: request.headers.get("content-type"),
     bodyBytes: complete.length,
-    decodedBytes: decoded?.length ?? null,
     truncated,
     hash,
-    text,
-    base64: text === null ? bytes.toString("base64") : null,
   }
 }

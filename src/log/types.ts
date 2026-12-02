@@ -33,7 +33,7 @@ export type LogSummary = {
   readonly cursor?: string
   /** Message count on a v2 assembled request. */
   readonly messages?: number
-  /** Decoded body size on a v2 request with an HTTP body. */
+  /** Wire body size on a v2 request with an HTTP body. */
   readonly bodyBytes?: number
   readonly hasBody?: boolean
 }
