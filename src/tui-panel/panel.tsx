@@ -474,7 +474,7 @@ export function LogView(props: {
             current.settings.rotateBytes,
           )})`,
           description: isV2()
-            ? `Total size of all sessions. Oldest sessions are deleted first. Also keeps sessions for at most ${
+            ? `Capture mode: ${current.settings.mode?.value ?? "both"}. Total size of all sessions. Oldest sessions are deleted first. Also keeps sessions for at most ${
                 current.settings.retention?.maxAgeDays === 0
                   ? "unlimited time"
                   : `${current.settings.retention?.maxAgeDays ?? "…"} days`

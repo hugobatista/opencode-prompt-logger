@@ -40,6 +40,8 @@ export type StatusResponse = {
     readonly rotateBytes: { readonly value: number; readonly origin: SettingOrigin }
     readonly file: { readonly value: string; readonly origin: "config" | "default" }
     readonly maintenance: boolean
+    /** v2 capture mode. `both` stores assembled requests and HTTP bodies. */
+    readonly mode: { readonly value: "both" | "http" | "assembled"; readonly origin: "config" | "default" }
     /** v2 retention policy. `null` means unlimited. */
     readonly retention: {
       readonly maxTotalBytes: number | null
@@ -296,6 +298,15 @@ export const PromptLogger = Rpc.define({
               rotateBytes: settingSchema,
               file: fileSettingSchema,
               maintenance: { type: "boolean" },
+              mode: {
+                type: "object",
+                properties: {
+                  value: { type: "string", enum: ["both", "http", "assembled"] },
+                  origin: { type: "string", enum: ["config", "default"] },
+                },
+                required: ["value", "origin"],
+                additionalProperties: false,
+              },
               retention: {
                 type: "object",
                 properties: {
@@ -307,7 +318,7 @@ export const PromptLogger = Rpc.define({
                 additionalProperties: false,
               },
             },
-            required: ["enabled", "http", "rotateBytes", "file", "maintenance", "retention"],
+            required: ["enabled", "http", "rotateBytes", "file", "maintenance", "mode", "retention"],
             additionalProperties: false,
           },
           index: indexSchema,

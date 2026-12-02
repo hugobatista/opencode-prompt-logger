@@ -244,12 +244,23 @@ export function LogSettings() {
             onChange={(checked) => void apply({ http: checked })}
           />
         </ctx.ui.SettingsRow>
+        <Show when={isV2()}>
+          <ctx.ui.SettingsRow
+            id="mode"
+            title="Capture mode"
+            description={`“Both” records the assembled prompt and the raw HTTP body. “Assembled” omits the body; “HTTP” stores only provider bodies. Set with the mode option in opencode.json(c). Origin: ${
+              current()?.settings.mode?.origin ?? "…"
+            }.`}
+          >
+            <span data-slot="pl-path">{current()?.settings.mode?.value ?? "…"}</span>
+          </ctx.ui.SettingsRow>
+        </Show>
         <ctx.ui.SettingsRow
           id="rotate"
           title={isV2() ? "Retention budget" : "Rotation point"}
           description={
             isV2()
-              ? `Total disk budget for every session. When the store passes it, the oldest sessions are deleted first. This value also keeps sessions for at most ${
+              ? `Capture mode: ${current()?.settings.mode?.value ?? "both"}. Total disk budget for every session. When the store passes it, the oldest sessions are deleted first. This value also keeps sessions for at most ${
                   current()?.settings.retention?.maxAgeDays === 0
                     ? "unlimited time"
                     : `${current()?.settings.retention?.maxAgeDays ?? "…"} days`
@@ -272,6 +283,30 @@ export function LogSettings() {
             onChange={changeRotation}
           />
         </ctx.ui.SettingsRow>
+        <Show when={isV2()}>
+          <ctx.ui.SettingsRow
+            id="retention-age"
+            title="Retention age"
+            description="Sessions whose last write is older than this are removed when retention runs. Set with retention.maxAgeDays; zero means unlimited."
+          >
+            <span data-slot="pl-path">
+              {current()?.settings.retention?.maxAgeDays === 0
+                ? "unlimited"
+                : `${current()?.settings.retention?.maxAgeDays ?? "…"} days`}
+            </span>
+          </ctx.ui.SettingsRow>
+          <ctx.ui.SettingsRow
+            id="retention-sessions"
+            title="Retention session count"
+            description="Retention keeps at most this many sessions after the age and byte limits are applied. Set with retention.maxSessions; empty means unlimited."
+          >
+            <span data-slot="pl-path">
+              {current()?.settings.retention?.maxSessions === null
+                ? "unlimited"
+                : `${current()?.settings.retention?.maxSessions ?? "…"} sessions`}
+            </span>
+          </ctx.ui.SettingsRow>
+        </Show>
         <ctx.ui.SettingsRow
           id="reset"
           title="Reset runtime settings"

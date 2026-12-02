@@ -273,6 +273,7 @@ export default Plugin.define({
                 rotateBytes: settings.rotateBytes,
                 file: { value: file, origin: originOf(options) },
                 maintenance,
+                mode: { value: "both", origin: "default" },
                 retention: { maxTotalBytes: null, maxAgeDays: 0, maxSessions: null },
               },
               index: indexInfo(file),
@@ -312,6 +313,10 @@ export default Plugin.define({
               rotateBytes: settings.rotateBytes,
               file: { value: root, origin: originOf(options) },
               maintenance,
+              mode: {
+                value: mode,
+                origin: options.mode === undefined ? "default" : "config",
+              },
               retention: {
                 maxTotalBytes: Number.isFinite(retention.maxTotalBytes) ? retention.maxTotalBytes : null,
                 maxAgeDays: retention.maxAgeDays,

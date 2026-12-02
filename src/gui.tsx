@@ -128,10 +128,28 @@ export default Plugin.define({
             keywords: "http body request gzip provider",
           },
           {
+            id: "mode",
+            title: "Capture mode",
+            description: "Assembled request, HTTP body, or both",
+            keywords: "mode body assembled",
+          },
+          {
             id: "rotate",
             title: "Retention budget",
             description: "Total disk budget; oldest sessions are removed first",
             keywords: "retention budget rotate bytes size storage age sessions",
+          },
+          {
+            id: "retention-age",
+            title: "Retention age",
+            description: "Maximum age of a session before retention removes it",
+            keywords: "retention age days expiry",
+          },
+          {
+            id: "retention-sessions",
+            title: "Retention session count",
+            description: "Maximum number of sessions kept",
+            keywords: "retention sessions count limit",
           },
           {
             id: "path",
