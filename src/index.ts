@@ -361,6 +361,7 @@ export default Plugin.define({
                 truncated: result.truncated,
                 stale: result.stale,
                 parseError: result.parseError,
+                paths: result.paths,
               }
             }
             const legacy = input as ReadRequest

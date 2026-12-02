@@ -91,7 +91,7 @@ export function LogPanel(props: Props) {
     promptLogApi(value.client, { directory: value.directory }).status(signal),
   )
 
-  const searchMode = () => status.latest?.format === "v2" && filter() !== ""
+  const searchMode = () => filter() !== ""
 
   const listSource = createMemo(() => {
     tick()
@@ -363,8 +363,7 @@ export function LogPanel(props: Props) {
     }
   }
 
-  async function revealFile(): Promise<void> {
-    const path = status.latest?.file.path
+  async function reveal(path: string | undefined): Promise<void> {
     if (path === undefined) return
     if (ctx.desktop !== undefined) {
       const revealed = await ctx.desktop.reveal(path)
@@ -372,6 +371,15 @@ export function LogPanel(props: Props) {
       return
     }
     await ctx.system.copy(path)
+  }
+
+  function revealRequest(): void {
+    const latest = detail.latest
+    void reveal(latest?.paths?.requests ?? status.latest?.file.path)
+  }
+
+  function revealBody(): void {
+    void reveal(detail.latest?.paths?.body)
   }
 
   function openSettings(): void {
@@ -398,7 +406,9 @@ export function LogPanel(props: Props) {
     if (current === undefined) return "waiting for the prompt logger rpc…"
     return `${displayText(current.file.path, 500)} · ${formatBytes(current.file.bytes)} · ${current.index.entries} ${
       current.format === "v2" ? "requests" : "records"
-    }${current.index.capped ? " (capped)" : ""}`
+    }${current.index.capped ? " (capped)" : ""}${
+      searchMode() ? ` · search “${displayText(filter(), 120)}”` : ""
+    }`
   })
 
   const detailSections = createMemo(() => {
@@ -460,8 +470,8 @@ export function LogPanel(props: Props) {
                   onChange={(value) => changeType(value as TypeFilter)}
                 />
                 <ctx.ui.TextInput
-                  label={isV2() ? "Search" : "Filter"}
-                  placeholder={isV2() ? "Search prompt content…" : "Filter metadata…"}
+                  label="Search"
+                  placeholder="Search prompt content…"
                   value={filterInput()}
                   onInput={onFilterInput}
                 />
@@ -484,15 +494,19 @@ export function LogPanel(props: Props) {
                 </div>
               </Show>
               <Show when={rows().length === 0 && list.loading}>
-                <div data-slot="pl-loading">Loading the log…</div>
+                <div data-slot="pl-loading">
+                  {searchMode() ? "Searching the prompt content…" : "Loading the log…"}
+                </div>
               </Show>
               <Show when={rows().length === 0 && !list.loading && list.error === undefined}>
                 <div data-slot="pl-empty">
-                  {source() === "backup" && status.latest?.backup.exists === false
-                    ? "No rotated backup exists yet. Switch back to the current log."
-                    : status.latest?.settings.enabled.value === false
-                      ? "Logging is off. Enable it in Settings, then send a prompt."
-                      : "No entries match. The index fills as the log is read."}
+                  {searchMode()
+                    ? `No content matched “${displayText(filter(), 200)}” in the system prompt, messages or HTTP bodies.`
+                    : source() === "backup" && status.latest?.backup.exists === false
+                      ? "No rotated backup exists yet. Switch back to the current log."
+                      : status.latest?.settings.enabled.value === false
+                        ? "Logging is off. Enable it in Settings, then send a prompt."
+                        : "No entries match. The index fills as the log is read."}
                 </div>
               </Show>
               <div data-slot="pl-rows">
@@ -535,9 +549,14 @@ export function LogPanel(props: Props) {
                   Rotate now
                 </ctx.ui.Button>
               </Show>
-              <ctx.ui.Button size="small" variant="ghost" onClick={() => void revealFile()}>
-                Reveal file
+              <ctx.ui.Button size="small" variant="ghost" onClick={() => void revealRequest()}>
+                Reveal request
               </ctx.ui.Button>
+              <Show when={detail.latest?.paths?.body !== undefined}>
+                <ctx.ui.Button size="small" variant="ghost" onClick={() => void revealBody()}>
+                  Reveal body
+                </ctx.ui.Button>
+              </Show>
             </div>
           </>
         }
@@ -575,8 +594,8 @@ export function LogPanel(props: Props) {
             <ctx.ui.Button size="small" variant="neutral" disabled={detail.latest === undefined} onClick={() => void copyRecord()}>
               Copy JSON
             </ctx.ui.Button>
-            <ctx.ui.Button size="small" variant="ghost" onClick={() => void revealFile()}>
-              Reveal file
+            <ctx.ui.Button size="small" variant="ghost" onClick={() => void reveal(status.latest?.file.path)}>
+              {isV2() ? "Reveal store" : "Reveal file"}
             </ctx.ui.Button>
             <ctx.ui.Button size="small" variant="ghost" onClick={refresh}>
               Refresh

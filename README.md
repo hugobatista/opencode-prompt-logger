@@ -116,7 +116,7 @@ session, the palette command does not.
 | `s`            | Switch between the current log and the `<file>.1` backup (v1) |
 | `a`            | Switch between this session and all sessions (in the panel)  |
 | `t`            | Cycle all / assembled / HTTP records                         |
-| `f`            | Filter metadata (v1) or search prompt content (v2)           |
+| `f`            | Search prompt content and metadata                           |
 | `l`            | Toggle live updates                                          |
 | `r`            | Rotate the log now (confirmed, v1)                           |
 | `x`            | Truncate the current file (v1) or delete this session (v2)   |
@@ -159,9 +159,9 @@ model, size, message count and whether the request has an HTTP body. Prompt and
 body content is never part of the list response. The viewer follows the store
 with a coalesced server event and a cheap status poll while it is visible; a
 hidden panel does no polling. The `search` RPC scans the system prompt, the
-messages and the raw HTTP body, with a 2 s / 128 MB budget; the v2 viewer uses it
-for the filter box, so `f` searches prompt content there. In v1 the same box
-filters metadata only.
+messages and the raw HTTP body, with a 2 s / 128 MB budget. The filter box uses
+it in both formats; in v2 it also matches metadata, and in v1 the other filters
+(session, type, kind, agent, model) still narrow the scan.
 
 ## Sensitive data
 

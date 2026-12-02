@@ -94,6 +94,12 @@ export type ReadResponse = {
   readonly truncated: boolean
   readonly stale: boolean
   readonly parseError: boolean
+  /** Concrete v2 files backing this record, for "Reveal" actions. */
+  readonly paths?: {
+    readonly session?: string
+    readonly requests?: string
+    readonly body?: string
+  }
 }
 
 export type SearchRequest = {
@@ -396,6 +402,15 @@ export const PromptLogger = Rpc.define({
           truncated: { type: "boolean" },
           stale: { type: "boolean" },
           parseError: { type: "boolean" },
+          paths: {
+            type: "object",
+            properties: {
+              session: { type: "string" },
+              requests: { type: "string" },
+              body: { type: "string" },
+            },
+            additionalProperties: false,
+          },
         },
         required: ["record", "bytes", "truncated", "stale", "parseError"],
         additionalProperties: false,

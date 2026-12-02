@@ -34,6 +34,17 @@ function warningLabel(warning: string): string {
   }
 }
 
+function modeLabel(mode: "both" | "http" | "assembled" | undefined): string {
+  switch (mode) {
+    case "http":
+      return "HTTP body only"
+    case "assembled":
+      return "Assembled prompt only"
+    default:
+      return "Assembled prompt + HTTP body"
+  }
+}
+
 /**
  * Settings page: effective log settings, file health and the maintenance
  * actions. It never lists records; the session panel is the viewer.
@@ -247,12 +258,12 @@ export function LogSettings() {
         <Show when={isV2()}>
           <ctx.ui.SettingsRow
             id="mode"
-            title="Capture mode"
-            description={`“Both” records the assembled prompt and the raw HTTP body. “Assembled” omits the body; “HTTP” stores only provider bodies. Set with the mode option in opencode.json(c). Origin: ${
+            title="What gets recorded"
+            description={`“Assembled prompt + HTTP body” keeps both: the prompt OpenCode built (system, messages, tools) and the exact bytes sent to the provider. “Assembled prompt only” omits the provider body. “HTTP body only” keeps just those bytes; it is smaller, but the system prompt and message view are not available. Set with the mode option in opencode.json(c); it changes the storage shape, so the viewer cannot change it. Origin: ${
               current()?.settings.mode?.origin ?? "…"
             }.`}
           >
-            <span data-slot="pl-path">{current()?.settings.mode?.value ?? "…"}</span>
+            <span data-slot="pl-path">{modeLabel(current()?.settings.mode?.value)}</span>
           </ctx.ui.SettingsRow>
         </Show>
         <ctx.ui.SettingsRow
@@ -260,7 +271,7 @@ export function LogSettings() {
           title={isV2() ? "Retention budget" : "Rotation point"}
           description={
             isV2()
-              ? `Capture mode: ${current()?.settings.mode?.value ?? "both"}. Total disk budget for every session. When the store passes it, the oldest sessions are deleted first. This value also keeps sessions for at most ${
+              ? `What gets recorded: ${modeLabel(current()?.settings.mode?.value)}. Total disk budget for every session. When the store passes it, the oldest sessions are deleted first. This value also keeps sessions for at most ${
                   current()?.settings.retention?.maxAgeDays === 0
                     ? "unlimited time"
                     : `${current()?.settings.retention?.maxAgeDays ?? "…"} days`
@@ -337,7 +348,7 @@ export function LogSettings() {
               Copy
             </ctx.ui.Button>
             <ctx.ui.Button size="small" variant="ghost" onClick={() => void revealPath()}>
-              Reveal
+              {isV2() ? "Reveal directory" : "Reveal"}
             </ctx.ui.Button>
           </div>
         </ctx.ui.SettingsRow>

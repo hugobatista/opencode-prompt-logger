@@ -108,6 +108,8 @@ describe("v2 writer", () => {
     expect(record.type).toBe("assembled")
     expect(Array.isArray(record.messages)).toBe(true)
     expect((record.messages as unknown[]).length).toBe(1)
+    expect(read.paths?.requests).toEndWith("requests.ndjson")
+    expect(read.paths?.body).toEndWith(".bin")
     const http = record.http as Record<string, unknown>
     expect(http.body).toBe(payload)
     expect(http.bodyEncoding).toBe("gzip")

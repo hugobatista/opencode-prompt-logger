@@ -964,6 +964,11 @@ export type V2ReadOutput = {
   readonly stale: boolean
   readonly parseError: boolean
   readonly notFound: boolean
+  readonly paths?: {
+    readonly session: string
+    readonly requests: string
+    readonly body?: string
+  }
 }
 
 export function v2Read(root: string, key: string, maxBytes: number = MAX_RECORD_BYTES): V2ReadOutput {
@@ -1080,6 +1085,13 @@ export function v2Read(root: string, key: string, maxBytes: number = MAX_RECORD_
     stale: false,
     parseError: false,
     notFound: false,
+    paths: {
+      session: sessionDir(root, entry.sessionDir),
+      requests: join(sessionDir(root, entry.sessionDir), REQUESTS_FILE),
+      ...(entry.http === null
+        ? {}
+        : { body: join(sessionDir(root, entry.sessionDir), BODIES_DIR, `${entry.http.bodyHash}.bin`) }),
+    },
   }
 }
 

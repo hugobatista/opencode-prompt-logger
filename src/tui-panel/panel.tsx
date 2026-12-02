@@ -22,6 +22,17 @@ const ROTATE_PRESETS: readonly { title: string; value: number | false }[] = [
   { title: "Never rotate", value: false },
 ]
 
+function modeLabel(mode: "both" | "http" | "assembled" | undefined): string {
+  switch (mode) {
+    case "http":
+      return "HTTP body only"
+    case "assembled":
+      return "Assembled prompt only"
+    default:
+      return "Assembled prompt + HTTP body"
+  }
+}
+
 /**
  * The prompt log viewer, shared by the session panel and the global page.
  *
@@ -124,7 +135,7 @@ export function LogView(props: {
     listAbort = controller
     setLoading(true)
     try {
-      const query = isV2() ? filter().trim() : ""
+      const query = filter().trim()
       if (query !== "") {
         if (mode === "more") {
           setHasMore(false)
@@ -474,7 +485,7 @@ export function LogView(props: {
             current.settings.rotateBytes,
           )})`,
           description: isV2()
-            ? `Capture mode: ${current.settings.mode?.value ?? "both"}. Total size of all sessions. Oldest sessions are deleted first. Also keeps sessions for at most ${
+            ? `What gets recorded: ${modeLabel(current.settings.mode?.value)}. Total size of all sessions. Oldest sessions are deleted first. Also keeps sessions for at most ${
                 current.settings.retention?.maxAgeDays === 0
                   ? "unlimited time"
                   : `${current.settings.retention?.maxAgeDays ?? "…"} days`
@@ -536,11 +547,10 @@ export function LogView(props: {
 
   async function filterDialog(): Promise<void> {
     const value = await props.ctx.ui.dialog.prompt({
-      title: isV2() ? "Search entries" : "Filter entries",
-      description: isV2()
-        ? "Searches the system prompt, messages, HTTP bodies and metadata in this store. Leave empty to clear."
-        : "Matches session, agent, model, type, kind and URL. It does not search prompt content.",
-      placeholder: isV2() ? "AGENTS.md, tool output, a model name…" : "ses_, anthropic, context…",
+      title: "Search entries",
+      description:
+        "Searches the system prompt, messages, HTTP bodies and metadata. Leave empty to clear the search.",
+      placeholder: "AGENTS.md, tool output, a model name…",
       value: filter(),
     })
     if (value !== undefined) setFilter(value.trim())
@@ -598,7 +608,7 @@ export function LogView(props: {
         : `scope ${scope()} · ${isV2() ? "" : `source ${source()} · `}type ${
             isV2() && type() === "http" ? "with-body" : type()
           } · live ${live() ? "on" : "off"}${
-            filter() === "" ? "" : ` · ${isV2() ? "search" : "filter"} “${filter()}”`
+            filter() === "" ? "" : ` · search “${filter()}”`
           } · logging ${settings.enabled.value ? "on" : "off"} (${settings.enabled.origin}) · http ${
             settings.http.value ? "on" : "off"
           } · ${isV2() ? "budget" : "rotate"} ${rotateLabel(settings.rotateBytes.value)}`,
@@ -627,7 +637,7 @@ export function LogView(props: {
     if (!help()) return "j/k move · enter open · n more · ? help · esc close"
     return isV2()
       ? `j/k move · g/G first/last · enter open · n more · a scope · t type · f search · l live · x delete session · R refresh · c settings · esc close`
-      : `j/k move · g/G first/last · enter open · n more · s source · a scope · t type · f filter · l live · r rotate · x truncate · b backup · R refresh · c settings · esc close`
+      : `j/k move · g/G first/last · enter open · n more · s source · a scope · t type · f search · l live · r rotate · x truncate · b backup · R refresh · c settings · esc close`
   })
 
   const helpLines = createMemo(() => [
@@ -637,9 +647,7 @@ export function LogView(props: {
     isV2()
       ? "a shows all sessions; t cycles the record type. The v2 store has no rotated backup."
       : "s switches to the rotated backup; a shows all sessions; t cycles the record type.",
-    isV2()
-      ? "f searches prompt content: system prompt, messages, HTTP bodies and metadata."
-      : "f filters metadata; it never searches prompt content.",
+    "f searches prompt content: system prompt, messages, HTTP bodies and metadata.",
     isV2()
       ? "x deletes this session's log, shift+x deletes every session log, and c opens settings. Retention prunes the store instead of rotating a file."
       : "r rotates now, x truncates the current log, b deletes the backup, c opens settings.",
