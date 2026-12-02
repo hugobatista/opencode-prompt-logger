@@ -146,6 +146,10 @@ export function isV2Armed(root: string): boolean {
   return armedV2.has(root)
 }
 
+export function disarmV2(root: string): void {
+  armedV2.delete(root)
+}
+
 type MapCache = {
   readonly systemsFile: string
   readonly messagesFile: string

@@ -16,6 +16,7 @@ import { LogError, clearReadCache, fileStatus, listLog, readLog, searchLog } fro
 import { invalidateIndex, indexInfo, isArmed } from "./log/scan"
 import {
   createV2Writer,
+  disarmV2,
   invalidateV2,
   isV2Armed,
   resolveRetention,
@@ -449,7 +450,10 @@ export default Plugin.define({
       }
       if (pruneTimer !== null) clearInterval(pruneTimer)
       if (initialPrune !== null) clearTimeout(initialPrune)
-      if (format === "v2") invalidateV2(root)
+      if (format === "v2") {
+        invalidateV2(root)
+        disarmV2(root)
+      }
       await registration?.dispose()
       for (const hook of registrations) await hook.dispose()
     }
