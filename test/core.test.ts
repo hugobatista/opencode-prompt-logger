@@ -11,6 +11,7 @@ import {
 } from "node:fs"
 import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
+import { gzipSync } from "node:zlib"
 import {
   CONTEXT_KINDS,
   DEFAULT_ROTATE_BYTES,
@@ -164,10 +165,11 @@ describe("httpRecord", () => {
   test("reads the body of a cloned request", async () => {
     const request = new Request("https://api.example.com/v1/messages", {
       method: "POST",
+      headers: { "content-type": "application/json" },
       body: JSON.stringify({ max_tokens: 100 }),
     })
     const record = await httpRecord({ ...base, request })
-    expect(record).toEqual({
+    expect(record).toMatchObject({
       type: "http",
       kind: "primary",
       sessionID: "ses_1",
@@ -175,14 +177,51 @@ describe("httpRecord", () => {
       model: { providerID: "anthropic", id: "claude-sonnet-4-6" },
       url: "https://api.example.com/v1/messages",
       body: JSON.stringify({ max_tokens: 100 }),
+      bodyEncoding: "identity",
+      contentType: "application/json",
+      bodyBytes: Buffer.byteLength(JSON.stringify({ max_tokens: 100 })),
+      decodedBytes: Buffer.byteLength(JSON.stringify({ max_tokens: 100 })),
+      bodyHash: expect.any(String),
     })
     // The original body is untouched: the plugin only observes.
     await expect(request.clone().text()).resolves.toBe(JSON.stringify({ max_tokens: 100 }))
   })
 
+  test("decompresses a gzip body instead of storing UTF-8 replacement characters", async () => {
+    const payload = JSON.stringify({ messages: [{ role: "user", content: "hello" }] })
+    const compressed = gzipSync(Buffer.from(payload))
+    const request = new Request("https://api.example.com/v1/messages", {
+      method: "POST",
+      headers: { "content-encoding": "gzip", "content-type": "application/json" },
+      body: compressed,
+    })
+
+    const record = await httpRecord({ ...base, request })
+    expect(record.body).toBe(payload)
+    expect(record.bodyEncoding).toBe("gzip")
+    expect(record.bodyBytes).toBe(compressed.length)
+    expect(record.decodedBytes).toBe(Buffer.byteLength(payload))
+    expect(String(record.body)).not.toContain("\uFFFD")
+  })
+
+  test("keeps a binary body losslessly as base64", async () => {
+    const bytes = Buffer.from([0x00, 0x01, 0x02, 0xff, 0xfe])
+    const request = new Request("https://api.example.com/v1/binary", {
+      method: "POST",
+      headers: { "content-type": "application/octet-stream" },
+      body: bytes,
+    })
+
+    const record = await httpRecord({ ...base, request })
+    expect(record.body).toBeUndefined()
+    expect(record.bodyBase64).toBe(bytes.toString("base64"))
+    expect(record.bodyEncoding).toBe("identity")
+  })
+
   test("reports an unreadable body instead of throwing", async () => {
     const request = {
       url: "https://api.example.com/v1/messages",
+      headers: new Headers(),
       clone: () => ({ text: () => Promise.reject(new Error("boom")) }),
     } as unknown as Request
     const record = await httpRecord({ ...base, request })

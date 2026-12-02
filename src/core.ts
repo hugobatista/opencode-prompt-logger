@@ -1,12 +1,32 @@
 import { appendFileSync, mkdirSync, renameSync, statSync } from "node:fs"
 import { dirname } from "node:path"
+import { captureBody } from "./log/body"
 import { ensureRegularFile, hardenDirectory, hardenFile, isDefaultDir, resolveLogFile } from "./log/paths"
 
 export { defaultFile } from "./log/paths"
 
 export type Options = {
-  /** NDJSON destination for captured prompts. */
+  /**
+   * Legacy v1 NDJSON destination. When set (and `directory` is not), the
+   * plugin keeps the single-file format.
+   */
   file?: string
+  /**
+   * v2 log root: one directory per session with deduplicated messages and
+   * HTTP body blobs. Defaults to the plugin's per-user state directory.
+   */
+  directory?: string
+  /** `both` (default), `http`, or `assembled`. */
+  mode?: "both" | "http" | "assembled"
+  /**
+   * v2 retention. The total budget otherwise follows `rotateBytes`; sessions
+   * older than `maxAgeDays` and beyond `maxSessions` are removed.
+   */
+  retention?: {
+    maxTotalBytes?: number | false
+    maxAgeDays?: number
+    maxSessions?: number
+  }
   /** Log the raw HTTP body of every model request. */
   http?: boolean
   /** Turn logging off: no writes, no output file. The viewer RPC stays active. */
@@ -209,13 +229,22 @@ export function assembledRecord(kind: ContextKind, event: AssembledEvent): LogRe
 }
 
 export async function httpRecord(event: HttpEvent): Promise<LogRecord> {
-  let body: string | undefined
+  let captured
   try {
-    // Bodies are one-shot streams; clone before reading.
-    body = await event.request.clone().text()
+    // Bodies are one-shot streams; capture a clone as bytes, not as text.
+    captured = await captureBody(event.request)
   } catch (error) {
-    body = `unreadable: ${String(error)}`
+    return {
+      type: "http",
+      kind: event.kind,
+      sessionID: event.sessionID,
+      agent: event.agent,
+      model: event.model,
+      url: event.request.url,
+      body: `unreadable: ${error instanceof Error ? error.message : String(error)}`,
+    }
   }
+
   return {
     type: "http",
     kind: event.kind,
@@ -223,6 +252,13 @@ export async function httpRecord(event: HttpEvent): Promise<LogRecord> {
     agent: event.agent,
     model: event.model,
     url: event.request.url,
-    body,
+    ...(captured.text === null ? {} : { body: captured.text }),
+    ...(captured.base64 === null ? {} : { bodyBase64: captured.base64 }),
+    bodyEncoding: captured.encoding,
+    contentType: captured.contentType,
+    bodyBytes: captured.bodyBytes,
+    decodedBytes: captured.decodedBytes,
+    ...(captured.truncated ? { bodyTruncated: true } : {}),
+    bodyHash: captured.hash,
   }
 }

@@ -109,6 +109,49 @@ function section(title: string, value: unknown, limit: number): Section | null {
 }
 
 /**
+ * HTTP body metadata and content, shared by a v2 assembled request (whose
+ * `http` field carries the provider body) and a standalone v1/v2 http record.
+ * A binary body is never dumped as a giant base64 string; the viewer shows its
+ * size and a short lossless preview, and the raw record stays available.
+ */
+function httpSections(value: unknown, limit: number, title = "HTTP body"): Section[] {
+  const http = asObject(value)
+  if (http === null) return []
+
+  const meta: string[] = []
+  if (typeof http.url === "string") meta.push(`url: ${http.url}`)
+  if (typeof http.bodyEncoding === "string") meta.push(`encoding: ${http.bodyEncoding}`)
+  if (typeof http.contentType === "string") meta.push(`content-type: ${http.contentType}`)
+  if (typeof http.bodyBytes === "number") meta.push(`wire bytes: ${formatBytes(http.bodyBytes)}`)
+  if (typeof http.decodedBytes === "number") meta.push(`decoded bytes: ${formatBytes(http.decodedBytes)}`)
+  if (http.bodyTruncated === true || http.truncated === true) meta.push("the body was capped while capturing")
+
+  const sections: Section[] = []
+  if (meta.length > 0) sections.push({ title: `${title} metadata`, text: sanitizeTerminal(meta.join("\n"), limit) })
+
+  if (typeof http.body === "string") {
+    let pretty = http.body
+    try {
+      pretty = JSON.stringify(JSON.parse(http.body), null, 2)
+    } catch {
+      // Not JSON: show the raw text, still capped and sanitized.
+    }
+    sections.push({ title: `${title} (${formatBytes(byteLength(pretty))})`, text: sanitizeTerminal(pretty, limit) })
+  } else if (typeof http.bodyBase64 === "string") {
+    const preview = http.bodyBase64.slice(0, Math.min(2048, limit))
+    const suffix = http.bodyBase64.length > preview.length ? "\n… [base64 preview truncated; Copy JSON has the full body]" : ""
+    sections.push({
+      title: `${title} (binary)`,
+      text: sanitizeTerminal(`binary body\n${preview}${suffix}`, limit),
+    })
+  } else if (http.bodyUnavailable === true) {
+    sections.push({ title: `${title} (unavailable)`, text: "the body blob is missing from the log" })
+  }
+
+  return sections
+}
+
+/**
  * Structured sections for one record. The prompt and the body are shown as
  * plain, sanitized text: a log line can contain ANSI escapes and control
  * characters, and this is the only place both viewers render it.
@@ -143,10 +186,15 @@ export function sectionsFor(record: unknown, limit = PREVIEW_LIMIT): Section[] {
     if (systemSection !== null) sections.push(systemSection)
 
     if (Array.isArray(object.messages)) {
+      const total = typeof object.messageCount === "number" ? object.messageCount : object.messages.length
       const roles = object.messages
         .map((message) => asObject(message)?.role)
         .filter((role): role is string => typeof role === "string")
-      const summary = [`messages: ${object.messages.length}`, ...roles.slice(0, 40).map((role, index) => `${index + 1}. ${role}`)]
+      const summary = [
+        `messages: ${total}`,
+        ...(object.messages.length < total ? [`previewed: ${object.messages.length}`] : []),
+        ...roles.slice(0, 40).map((role, index) => `${index + 1}. ${role}`),
+      ]
       if (object.messages.length > 40) summary.push(`… ${object.messages.length - 40} more`)
       sections.push({ title: "Messages", text: sanitizeTerminal(summary.join("\n"), limit) })
       const raw = section("Messages (raw preview)", object.messages, limit)
@@ -157,20 +205,9 @@ export function sectionsFor(record: unknown, limit = PREVIEW_LIMIT): Section[] {
       const tools = object.tools.filter((tool): tool is string => typeof tool === "string")
       sections.push({ title: `Tools (${tools.length})`, text: sanitizeTerminal(tools.join(", ") || "none", limit) })
     }
+    if (object.http !== undefined) sections.push(...httpSections(object.http, limit, "HTTP request"))
   } else if (object.type === "http") {
-    const body = object.body
-    if (typeof body === "string") {
-      let pretty: string = body
-      try {
-        pretty = JSON.stringify(JSON.parse(body), null, 2)
-      } catch {
-        // Not JSON: show the raw text, still capped and sanitized.
-      }
-      sections.push({ title: "Body", text: sanitizeTerminal(pretty, limit) })
-    } else {
-      const raw = section("Body", body, limit)
-      if (raw !== null) sections.push(raw)
-    }
+    sections.push(...httpSections(object, limit))
   } else {
     const raw = section("Record", record, limit)
     if (raw !== null) sections.push(raw)

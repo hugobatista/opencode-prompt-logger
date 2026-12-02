@@ -77,7 +77,7 @@ describe("sectionsFor", () => {
       url: "https://api.example.com/v1/chat",
       body: JSON.stringify({ messages: [{ role: "user", content: "\x1b[2Jhello" }] }),
     })
-    const body = sections.find((section) => section.title === "Body")
+    const body = sections.find((section) => section.title.startsWith("HTTP body ("))
     expect(body?.text).toContain('"role": "user"')
     expect(body?.text).toContain("hello")
     expect(body?.text).not.toContain("\x1b")
@@ -86,7 +86,25 @@ describe("sectionsFor", () => {
 
   test("keeps a non-JSON body as text", () => {
     const sections = sectionsFor({ type: "http", body: "not json" })
-    expect(sections.find((section) => section.title === "Body")?.text).toBe("not json")
+    expect(sections.find((section) => section.title.startsWith("HTTP body ("))?.text).toBe("not json")
+  })
+
+  test("shows a binary body as metadata and a bounded preview", () => {
+    const sections = sectionsFor({ type: "http", bodyBase64: "AAEC//4=", bodyBytes: 5, bodyEncoding: "identity" })
+    expect(sections.find((section) => section.title.startsWith("HTTP body (binary"))?.text).toContain("AAEC")
+    expect(sections.find((section) => section.title === "HTTP body metadata")?.text).toContain("wire bytes")
+  })
+
+  test("shows the HTTP body attached to a v2 assembled request", () => {
+    const sections = sectionsFor({
+      type: "assembled",
+      system: [],
+      messages: [],
+      messageCount: 0,
+      tools: [],
+      http: { url: "https://api.example.com", body: "{}", bodyEncoding: "identity" },
+    })
+    expect(sections.some((section) => section.title.startsWith("HTTP request ("))).toBe(true)
   })
 
   test("caps a large section", () => {
