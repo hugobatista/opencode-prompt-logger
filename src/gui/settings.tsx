@@ -178,9 +178,54 @@ export function LogSettings() {
     return options
   })
 
+  const AGE_PRESETS = [
+    { value: "0", label: "Unlimited" },
+    { value: "7", label: "7 days" },
+    { value: "14", label: "14 days" },
+    { value: "30", label: "30 days" },
+    { value: "90", label: "90 days" },
+    { value: "365", label: "1 year" },
+  ] as const
+  const SESSION_PRESETS = [
+    { value: "0", label: "Unlimited" },
+    { value: "50", label: "50 sessions" },
+    { value: "100", label: "100 sessions" },
+    { value: "200", label: "200 sessions" },
+    { value: "500", label: "500 sessions" },
+    { value: "1000", label: "1000 sessions" },
+  ] as const
+
+  const ageOptions = createMemo<readonly { value: string; label: string }[]>(() => {
+    const options: { value: string; label: string }[] = AGE_PRESETS.map((preset) => ({ ...preset }))
+    const value = status.latest?.settings.retentionMaxAgeDays?.value
+    if (value !== undefined && value !== 0 && !AGE_PRESETS.some((preset) => Number(preset.value) === value)) {
+      options.push({ value: "custom", label: `Custom (${value} days)` })
+    }
+    return options
+  })
+
+  const sessionOptions = createMemo<readonly { value: string; label: string }[]>(() => {
+    const options: { value: string; label: string }[] = SESSION_PRESETS.map((preset) => ({ ...preset }))
+    const value = status.latest?.settings.retentionMaxSessions?.value
+    if (value !== undefined && value !== 0 && !SESSION_PRESETS.some((preset) => Number(preset.value) === value)) {
+      options.push({ value: "custom", label: `Custom (${value} sessions)` })
+    }
+    return options
+  })
+
   function changeRotation(value: string): void {
     if (value === "custom") return
     void apply({ rotateBytes: value === "off" ? false : Number(value) })
+  }
+
+  function changeRetentionAge(value: string): void {
+    if (value === "custom") return
+    void apply({ retentionMaxAgeDays: Number(value) })
+  }
+
+  function changeRetentionSessions(value: string): void {
+    if (value === "custom") return
+    void apply({ retentionMaxSessions: Number(value) })
   }
 
   const warnings = createMemo(() => {
@@ -276,24 +321,34 @@ export function LogSettings() {
           <ctx.ui.SettingsRow
             id="retention-age"
             title="Retention age"
-            description="Sessions whose last write is older than this are removed when retention runs. Set with retention.maxAgeDays; zero means unlimited."
+            description={`Sessions whose last write is older than this are removed when retention runs. Zero means unlimited. Origin: ${
+              current()?.settings.retentionMaxAgeDays?.origin ?? "…"
+            }.`}
           >
-            <span data-slot="pl-path">
-              {current()?.settings.retention?.maxAgeDays === 0
-                ? "unlimited"
-                : `${current()?.settings.retention?.maxAgeDays ?? "…"} days`}
-            </span>
+            <ctx.ui.Select
+              label="Retention age"
+              value={current()?.settings.retentionMaxAgeDays?.value === 0 ? "0" : String(current()?.settings.retentionMaxAgeDays?.value ?? "")}
+              placeholder="Loading…"
+              options={ageOptions()}
+              disabled={busy() || current() === undefined}
+              onChange={changeRetentionAge}
+            />
           </ctx.ui.SettingsRow>
           <ctx.ui.SettingsRow
             id="retention-sessions"
             title="Retention session count"
-            description="Retention keeps at most this many sessions after the age and byte limits are applied. Set with retention.maxSessions; empty means unlimited."
+            description={`Retention keeps at most this many sessions after the age and byte limits are applied. Zero means unlimited. Origin: ${
+              current()?.settings.retentionMaxSessions?.origin ?? "…"
+            }.`}
           >
-            <span data-slot="pl-path">
-              {current()?.settings.retention?.maxSessions === null
-                ? "unlimited"
-                : `${current()?.settings.retention?.maxSessions ?? "…"} sessions`}
-            </span>
+            <ctx.ui.Select
+              label="Retention session count"
+              value={current()?.settings.retentionMaxSessions?.value === 0 ? "0" : String(current()?.settings.retentionMaxSessions?.value ?? "")}
+              placeholder="Loading…"
+              options={sessionOptions()}
+              disabled={busy() || current() === undefined}
+              onChange={changeRetentionSessions}
+            />
           </ctx.ui.SettingsRow>
         </Show>
         <ctx.ui.SettingsRow

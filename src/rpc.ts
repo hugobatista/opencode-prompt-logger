@@ -40,7 +40,11 @@ export type StatusResponse = {
     readonly rotateBytes: { readonly value: number; readonly origin: SettingOrigin }
     readonly file: { readonly value: string; readonly origin: "config" | "default" }
     readonly maintenance: boolean
-    /** v2 retention policy. `null` means unlimited. */
+    /** Runtime retention age limit in days (0 = unlimited). */
+    readonly retentionMaxAgeDays: { readonly value: number; readonly origin: SettingOrigin }
+    /** Runtime session-count limit (0 = unlimited). */
+    readonly retentionMaxSessions: { readonly value: number; readonly origin: SettingOrigin }
+    /** Effective v2 retention policy. `null` means unlimited. */
     readonly retention: {
       readonly maxTotalBytes: number | null
       readonly maxAgeDays: number
@@ -302,6 +306,8 @@ export const PromptLogger = Rpc.define({
               rotateBytes: settingSchema,
               file: fileSettingSchema,
               maintenance: { type: "boolean" },
+              retentionMaxAgeDays: settingSchema,
+              retentionMaxSessions: settingSchema,
               retention: {
                 type: "object",
                 properties: {
@@ -313,7 +319,16 @@ export const PromptLogger = Rpc.define({
                 additionalProperties: false,
               },
             },
-            required: ["enabled", "http", "rotateBytes", "file", "maintenance", "retention"],
+            required: [
+              "enabled",
+              "http",
+              "rotateBytes",
+              "file",
+              "maintenance",
+              "retentionMaxAgeDays",
+              "retentionMaxSessions",
+              "retention",
+            ],
             additionalProperties: false,
           },
           index: indexSchema,
@@ -488,6 +503,8 @@ export const PromptLogger = Rpc.define({
           enabled: { type: "boolean" },
           http: { type: "boolean" },
           rotateBytes: { anyOf: [{ type: "boolean", enum: [false] }, { type: "number", minimum: 0 }] },
+          retentionMaxAgeDays: { type: "number", minimum: 0 },
+          retentionMaxSessions: { type: "number", minimum: 0 },
         },
         additionalProperties: false,
       },
@@ -500,13 +517,21 @@ export const PromptLogger = Rpc.define({
               enabled: { type: "boolean" },
               http: { type: "boolean" },
               rotateBytes: { anyOf: [{ type: "boolean", enum: [false] }, { type: "number" }] },
+              retentionMaxAgeDays: { type: "number" },
+              retentionMaxSessions: { type: "number" },
             },
             additionalProperties: false,
           },
           effective: {
             type: "object",
-            properties: { enabled: { type: "boolean" }, http: { type: "boolean" }, rotateBytes: { type: "number" } },
-            required: ["enabled", "http", "rotateBytes"],
+            properties: {
+              enabled: { type: "boolean" },
+              http: { type: "boolean" },
+              rotateBytes: { type: "number" },
+              retentionMaxAgeDays: { type: "number" },
+              retentionMaxSessions: { type: "number" },
+            },
+            required: ["enabled", "http", "rotateBytes", "retentionMaxAgeDays", "retentionMaxSessions"],
             additionalProperties: false,
           },
         },
@@ -523,8 +548,14 @@ export const PromptLogger = Rpc.define({
           overrides: { type: "object", additionalProperties: true },
           effective: {
             type: "object",
-            properties: { enabled: { type: "boolean" }, http: { type: "boolean" }, rotateBytes: { type: "number" } },
-            required: ["enabled", "http", "rotateBytes"],
+            properties: {
+              enabled: { type: "boolean" },
+              http: { type: "boolean" },
+              rotateBytes: { type: "number" },
+              retentionMaxAgeDays: { type: "number" },
+              retentionMaxSessions: { type: "number" },
+            },
+            required: ["enabled", "http", "rotateBytes", "retentionMaxAgeDays", "retentionMaxSessions"],
             additionalProperties: false,
           },
         },

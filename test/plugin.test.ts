@@ -394,6 +394,17 @@ describe("prompt-logger plugin", () => {
     expect(found.matches.length).toBeGreaterThan(0)
     expect(found.matches[0]?.snippet).toContain("hello")
 
+    const updated = (await harness.call("updateSettings", {
+      retentionMaxAgeDays: 7,
+      retentionMaxSessions: 50,
+    })) as { effective: { retentionMaxAgeDays: number; retentionMaxSessions: number } }
+    expect(updated.effective.retentionMaxAgeDays).toBe(7)
+    expect(updated.effective.retentionMaxSessions).toBe(50)
+    const settings = (await harness.call("status")) as StatusResponse
+    expect(settings.settings.retentionMaxAgeDays).toEqual({ value: 7, origin: "override" })
+    expect(settings.settings.retentionMaxSessions).toEqual({ value: 50, origin: "override" })
+    await harness.call("resetSettings")
+
     const truncated = (await harness.call("truncate", {
       target: "current",
       sessionID: "ses_v2",

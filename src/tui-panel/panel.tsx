@@ -489,8 +489,28 @@ export function LogView(props: {
         {
           title: "Reset to the configuration file",
           description:
-            "Remove every runtime override for logging, HTTP capture and the disk budget. Applies opencode.json(c) again; does not delete data.",
+            "Remove every runtime override for logging, HTTP capture, the disk budget and retention limits. Applies opencode.json(c) again; does not delete data.",
           value: "reset",
+        },
+        {
+          title: `Retention age: ${
+            current.settings.retentionMaxAgeDays?.value === 0
+              ? "unlimited"
+              : `${current.settings.retentionMaxAgeDays?.value ?? "…"} days`
+          } (${origin(current.settings.retentionMaxAgeDays ?? { origin: "config" })})`,
+          description:
+            "Delete sessions whose last write is older than this when retention runs. Zero means unlimited. This is a runtime override.",
+          value: "age",
+        },
+        {
+          title: `Retention sessions: ${
+            current.settings.retentionMaxSessions?.value === 0
+              ? "unlimited"
+              : `${current.settings.retentionMaxSessions?.value ?? "…"} sessions`
+          } (${origin(current.settings.retentionMaxSessions ?? { origin: "config" })})`,
+          description:
+            "Keep at most this many sessions after the age and byte limits are applied. Zero means unlimited. This is a runtime override.",
+          value: "sessions",
         },
       ],
     })
@@ -512,6 +532,36 @@ export function LogView(props: {
       } catch (cause) {
         toast(errorMessage(cause), "warning")
       }
+      return
+    }
+    if (choice === "age") {
+      const value = await props.ctx.ui.dialog.select<number>({
+        title: "Retention age",
+        current: current.settings.retentionMaxAgeDays?.value ?? 0,
+        options: [
+          { title: "Unlimited", description: "Never delete a session by age.", value: 0 },
+          { title: "7 days", description: "Remove sessions inactive for more than a week.", value: 7 },
+          { title: "30 days", description: "Default; remove sessions inactive for more than a month.", value: 30 },
+          { title: "90 days", description: "Keep a quarter of history.", value: 90 },
+          { title: "1 year", description: "Keep a year of history.", value: 365 },
+        ],
+      })
+      if (value !== undefined) await applySettings({ retentionMaxAgeDays: value })
+      return
+    }
+    if (choice === "sessions") {
+      const value = await props.ctx.ui.dialog.select<number>({
+        title: "Retention session count",
+        current: current.settings.retentionMaxSessions?.value ?? 0,
+        options: [
+          { title: "Unlimited", description: "Never delete by session count.", value: 0 },
+          { title: "50 sessions", description: "Keep the 50 newest sessions.", value: 50 },
+          { title: "200 sessions", description: "Default; keep the 200 newest sessions.", value: 200 },
+          { title: "500 sessions", description: "Keep the 500 newest sessions.", value: 500 },
+          { title: "1000 sessions", description: "Keep the 1000 newest sessions.", value: 1000 },
+        ],
+      })
+      if (value !== undefined) await applySettings({ retentionMaxSessions: value })
       return
     }
 

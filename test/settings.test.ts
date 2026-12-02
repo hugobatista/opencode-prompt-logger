@@ -9,18 +9,36 @@ import {
 
 describe("settings", () => {
   test("merges configuration and overrides with override precedence", () => {
-    expect(mergeSettings({}, {})).toEqual({ enabled: true, http: true, rotateBytes: 256 * 1024 * 1024 })
+    expect(mergeSettings({}, {})).toEqual({
+      enabled: true,
+      http: true,
+      rotateBytes: 256 * 1024 * 1024,
+      retentionMaxAgeDays: 30,
+      retentionMaxSessions: 200,
+    })
     expect(mergeSettings({ enabled: false, http: false, rotateBytes: 1024 }, { enabled: true })).toEqual({
       enabled: true,
       http: false,
       rotateBytes: 1024,
+      retentionMaxAgeDays: 30,
+      retentionMaxSessions: 200,
     })
     expect(mergeSettings({}, { rotateBytes: false })).toEqual({
       enabled: true,
       http: true,
       rotateBytes: 0,
+      retentionMaxAgeDays: 30,
+      retentionMaxSessions: 200,
     })
     expect(mergeSettings({}, { rotateBytes: 4096.9 }).rotateBytes).toBe(4096)
+    expect(mergeSettings({ retention: { maxAgeDays: 7, maxSessions: 50 } }, {})).toMatchObject({
+      retentionMaxAgeDays: 7,
+      retentionMaxSessions: 50,
+    })
+    expect(mergeSettings({}, { retentionMaxAgeDays: 0, retentionMaxSessions: 0 })).toMatchObject({
+      retentionMaxAgeDays: 0,
+      retentionMaxSessions: 0,
+    })
   })
 
   test("reports the value and where it came from", () => {
@@ -28,11 +46,15 @@ describe("settings", () => {
       enabled: { value: true, origin: "config" },
       http: { value: true, origin: "config" },
       rotateBytes: { value: 256 * 1024 * 1024, origin: "config" },
+      retentionMaxAgeDays: { value: 30, origin: "config" },
+      retentionMaxSessions: { value: 200, origin: "config" },
     })
-    expect(settingsView({}, { enabled: false, http: false, rotateBytes: 1024 })).toEqual({
+    expect(settingsView({}, { enabled: false, http: false, rotateBytes: 1024, retentionMaxAgeDays: 7 })).toEqual({
       enabled: { value: false, origin: "override" },
       http: { value: false, origin: "override" },
       rotateBytes: { value: 1024, origin: "override" },
+      retentionMaxAgeDays: { value: 7, origin: "override" },
+      retentionMaxSessions: { value: 200, origin: "config" },
     })
   })
 
@@ -57,5 +79,9 @@ describe("settings", () => {
   test("persists only the keys that were overridden", () => {
     expect(overridesForStorage({})).toEqual({})
     expect(overridesForStorage({ enabled: true, rotateBytes: false })).toEqual({ enabled: true, rotateBytes: false })
+    expect(overridesForStorage({ retentionMaxAgeDays: 0, retentionMaxSessions: 50 })).toEqual({
+      retentionMaxAgeDays: 0,
+      retentionMaxSessions: 50,
+    })
   })
 })

@@ -457,19 +457,21 @@ The legacy v1 file lives inside that root as `prompts.ndjson` by default. If
 
 ### Runtime overrides
 
-The viewer can change `enabled`, `http` and `rotateBytes` without a restart.
-Those choices are stored in the plugin's server-side storage, not written back
-to `opencode.json(c)`, and they take precedence:
+The viewer can change `enabled`, `http`, `rotateBytes` (the total disk budget),
+`retention.maxAgeDays` and `retention.maxSessions` without a restart. Those
+choices are stored in the plugin's server-side storage, not written back to
+`opencode.json(c)`, and they take precedence:
 
 ```text
 viewer override  >  opencode.json(c) option  >  built-in default
 ```
 
 The settings page and the TUI settings dialog always show the effective value
-and its origin, and **Reset to configuration** removes every override. `file`,
-`directory`, `retention` and `maintenance` are intentionally not
-overridable: changing the storage format, moving the store, or opening the
-destructive actions at runtime is a configuration decision, not a UI toggle.
+and its origin, and **Reset to configuration** removes every override. The
+storage path (`file`/`directory`) and `maintenance` are intentionally not
+overridable: changing the format or moving the store is a configuration
+decision, and `maintenance` is the guardrail that can forbid destructive
+actions on a shared server.
 
 ## Enabling, disabling and uninstalling
 

@@ -113,6 +113,22 @@ function validSettingsInput(input: UpdateSettingsRequest): boolean {
       return false
     }
   }
+  if (
+    input.retentionMaxAgeDays !== undefined &&
+    (typeof input.retentionMaxAgeDays !== "number" ||
+      !Number.isFinite(input.retentionMaxAgeDays) ||
+      input.retentionMaxAgeDays < 0)
+  ) {
+    return false
+  }
+  if (
+    input.retentionMaxSessions !== undefined &&
+    (typeof input.retentionMaxSessions !== "number" ||
+      !Number.isFinite(input.retentionMaxSessions) ||
+      input.retentionMaxSessions < 0)
+  ) {
+    return false
+  }
   return true
 }
 
@@ -239,10 +255,25 @@ export default Plugin.define({
       }),
     )
 
+    const retentionPolicy = () => {
+      const base = resolveRetention(options, effective.rotateBytes)
+      const total =
+        overrides.rotateBytes === undefined
+          ? base.maxTotalBytes
+          : effective.rotateBytes > 0
+            ? effective.rotateBytes
+            : Number.POSITIVE_INFINITY
+      return {
+        maxTotalBytes: total,
+        maxAgeDays: effective.retentionMaxAgeDays,
+        maxSessions: effective.retentionMaxSessions === 0 ? Number.POSITIVE_INFINITY : effective.retentionMaxSessions,
+      }
+    }
+
     const prune = (): void => {
       if (format !== "v2" || v2 === null || !effective.enabled) return
       try {
-        v2Prune(root, resolveRetention(options, effective.rotateBytes), v2.active)
+        v2Prune(root, retentionPolicy(), v2.active)
       } catch (error) {
         console.error(`prompt-logger: v2 retention failed: ${String(error)}`)
       }
@@ -272,6 +303,8 @@ export default Plugin.define({
                 rotateBytes: settings.rotateBytes,
                 file: { value: file, origin: originOf(options) },
                 maintenance,
+                retentionMaxAgeDays: settings.retentionMaxAgeDays,
+                retentionMaxSessions: settings.retentionMaxSessions,
                 retention: { maxTotalBytes: null, maxAgeDays: 0, maxSessions: null },
               },
               index: indexInfo(file),
@@ -281,7 +314,7 @@ export default Plugin.define({
           }
 
           const info = v2Status(root)
-          const retention = resolveRetention(options, effective.rotateBytes)
+          const policy = retentionPolicy()
           const state = inspectPath(root)
           const stats = (() => {
             try {
@@ -311,10 +344,12 @@ export default Plugin.define({
               rotateBytes: settings.rotateBytes,
               file: { value: root, origin: originOf(options) },
               maintenance,
+              retentionMaxAgeDays: settings.retentionMaxAgeDays,
+              retentionMaxSessions: settings.retentionMaxSessions,
               retention: {
-                maxTotalBytes: Number.isFinite(retention.maxTotalBytes) ? retention.maxTotalBytes : null,
-                maxAgeDays: retention.maxAgeDays,
-                maxSessions: Number.isFinite(retention.maxSessions) ? retention.maxSessions : null,
+                maxTotalBytes: Number.isFinite(policy.maxTotalBytes) ? policy.maxTotalBytes : null,
+                maxAgeDays: policy.maxAgeDays,
+                maxSessions: Number.isFinite(policy.maxSessions) ? policy.maxSessions : null,
               },
             },
             index: {
