@@ -116,7 +116,7 @@ session, the palette command does not.
 | `s`            | Switch between the current log and the `<file>.1` backup (v1) |
 | `a`            | Switch between this session and all sessions (in the panel)  |
 | `t`            | Cycle all / assembled / HTTP records                         |
-| `f`            | Filter metadata (session, agent, model, type, kind, URL)     |
+| `f`            | Filter metadata (v1) or search prompt content (v2)           |
 | `l`            | Toggle live updates                                          |
 | `r`            | Rotate the log now (confirmed, v1)                           |
 | `x`            | Truncate the current file (v1) or delete this session (v2)   |
@@ -158,9 +158,10 @@ The list carries metadata only: time, record type and kind, session, agent,
 model, size, message count and whether the request has an HTTP body. Prompt and
 body content is never part of the list response. The viewer follows the store
 with a coalesced server event and a cheap status poll while it is visible; a
-hidden panel does no polling. The server also exposes a bounded content search
-(`search` on the RPC) for the legacy v1 file; the v2 store filters metadata and
-opens one record at a time.
+hidden panel does no polling. The `search` RPC scans the system prompt, the
+messages and the raw HTTP body, with a 2 s / 128 MB budget; the v2 viewer uses it
+for the filter box, so `f` searches prompt content there. In v1 the same box
+filters metadata only.
 
 ## Sensitive data
 
@@ -352,6 +353,8 @@ The writer is designed to add little to the model request path:
   request line with hashes, and stores the HTTP body as a blob without
   decompressing it. Repeated messages are not written again. The writer keeps
   hash sets for at most 32 sessions; the reader caches at most 8 message maps.
+  Content search is bounded by both bytes and time, and a five-second result
+  cache keeps the live poll from rescanning the store.
 - **v1** does one `stat` and one append. Until a viewer first asks for entries,
   it builds no index and schedules no event.
 - Once a viewer is open, a write only schedules a coalesced change notification.
@@ -623,11 +626,12 @@ methods are `status`, `list`, `read`, `search`, `truncate`, `rotate`,
 `updateSettings` and `resetSettings`, plus the coalesced `changed` event.
 `status.format` is `v1` or `v2`. A v2 list entry carries an opaque `key` and a
 `cursor`; pass `key` to `read` and the last `cursor` to the next `list`. A v1
-`read` uses `offset` and `bytes` instead. `search` is available on v1; v2
-returns `bad_request`. `truncate("current")` on v2 requires `sessionID`.
-Limits live in `src/log/limits.ts` and apply on both sides: 50/200 rows,
-2 MB per record, 2 s / 128 MB per search. `truncate` and `rotate` require
-`confirm: true`; `maintenance: false` returns `forbidden`.
+`read` uses `offset` and `bytes` instead. `search` works on both formats: v2
+searches the system prompt, messages, HTTP bodies and metadata. `truncate
+("current")` on v2 requires `sessionID`. Limits live in `src/log/limits.ts` and
+apply on both sides: 50/200 rows, 2 MB per record, 2 s / 128 MB per search.
+`truncate` and `rotate` require `confirm: true`; `maintenance: false` returns
+`forbidden`.
 
 ## Analysing the log with jq
 
