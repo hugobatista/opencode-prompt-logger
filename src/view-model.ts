@@ -61,7 +61,15 @@ function shortSession(sessionID: string | null): string {
 }
 
 export function entryLine(entry: LogSummary): string {
-  const type = entry.type === null ? "?" : entry.kind === null ? entry.type : `${entry.type}/${entry.kind}`
+  const base = entry.type === null ? "?" : entry.kind === null ? entry.type : `${entry.type}/${entry.kind}`
+  // In v2 an HTTP body is attached to its assembled request; make that visible
+  // in the list instead of pretending it is a separate record.
+  const type =
+    entry.hasBody === true && entry.type === "assembled"
+      ? `${entry.kind ?? "assembled"}+http`
+      : entry.hasBody === true && entry.type !== "http"
+        ? `${base}+http`
+        : base
   const extra = [
     entry.messages === undefined ? null : `${entry.messages} msg`,
     entry.hasBody === true ? "body" : null,
@@ -219,6 +227,12 @@ export function sectionsFor(record: unknown, limit = PREVIEW_LIMIT): Section[] {
     )
   }
   if (typeof object.url === "string") meta.push(`url: ${object.url}`)
+  const http = asObject(object.http)
+  if (http !== null) {
+    const encoding = typeof http.bodyEncoding === "string" ? http.bodyEncoding : "unknown"
+    const size = typeof http.bodyBytes === "number" ? `, ${formatBytes(http.bodyBytes)} on the wire` : ""
+    meta.push(http.bodyUnavailable === true ? "http body: missing blob" : `http body: captured (${encoding}${size})`)
+  }
 
   const sections: Section[] = [{ title: "Metadata", text: sanitizeTerminal(meta.join("\n") || "—", limit) }]
 

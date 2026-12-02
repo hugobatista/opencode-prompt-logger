@@ -115,14 +115,60 @@ export default Plugin.define({
       },
       get entries() {
         return [
-          { id: "enabled", title: "Log model requests", keywords: "prompt logging enabled" },
-          { id: "http", title: "Log HTTP bodies", keywords: "http body request" },
-          { id: "rotate", title: "Rotation point", keywords: "rotate bytes backup" },
-          { id: "path", title: "Log path", keywords: "file location" },
-          { id: "index", title: "Log index", keywords: "records entries" },
-          { id: "truncate-current", title: "Truncate the current log", keywords: "delete clear" },
-          { id: "truncate-backup", title: "Delete the rotated backup", keywords: "delete clear" },
-          { id: "rotate-now", title: "Rotate now", keywords: "backup" },
+          {
+            id: "enabled",
+            title: "Log model requests",
+            description: "Record one assembled request per model call",
+            keywords: "prompt logging enabled disable",
+          },
+          {
+            id: "http",
+            title: "Log HTTP bodies",
+            description: "Capture the raw request bytes sent to the provider",
+            keywords: "http body request gzip provider",
+          },
+          {
+            id: "rotate",
+            title: "Retention budget",
+            description: "Total disk budget; oldest sessions are removed first",
+            keywords: "retention budget rotate bytes size storage age sessions",
+          },
+          {
+            id: "path",
+            title: "Storage directory",
+            description: "Where the per-session store lives",
+            keywords: "file path location directory",
+          },
+          {
+            id: "size",
+            title: "Storage size",
+            description: "Bytes used by every session and body blob",
+            keywords: "size disk usage bytes",
+          },
+          {
+            id: "index",
+            title: "Request index",
+            description: "Indexed model requests and scan state",
+            keywords: "index requests records scan",
+          },
+          {
+            id: "maintenance",
+            title: "Delete and truncate actions",
+            description: "Whether destructive actions are allowed",
+            keywords: "maintenance read-only delete",
+          },
+          {
+            id: "reset",
+            title: "Reset runtime settings",
+            description: "Return to the values in opencode.json(c)",
+            keywords: "reset overrides config",
+          },
+          {
+            id: "truncate-all",
+            title: "Delete all session logs",
+            description: "Remove every session and body blob",
+            keywords: "delete clear all sessions",
+          },
         ]
       },
       render: () => <LogSettings />,

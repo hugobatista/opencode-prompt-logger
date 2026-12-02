@@ -91,14 +91,39 @@ export function LogPanel(props: Props) {
     promptLogApi(value.client, { directory: value.directory }).status(signal),
   )
 
+  const searchMode = () => status.latest?.format === "v2" && filter() !== ""
+
   const listSource = createMemo(() => {
     tick()
     if (!panel.visible()) return undefined
-    return { client: props.session.server.client, directory: props.session.directory, input: listInput() }
+    return {
+      client: props.session.server.client,
+      directory: props.session.directory,
+      search: searchMode(),
+      input: listInput(),
+    }
   })
-  const list = createLatest(listSource, (value, signal) =>
-    promptLogApi(value.client, { directory: value.directory }).list(value.input, signal),
-  )
+  const list = createLatest(listSource, async (value, signal) => {
+    const api = promptLogApi(value.client, { directory: value.directory })
+    if (value.search) {
+      const result = await api.search(
+        { ...value.input, query: value.input.query ?? "", limit: 50, ignoreCase: true },
+        signal,
+      )
+      return {
+        entries: result.matches.map((match) => match.entry),
+        hasMore: false,
+        indexing: false,
+        capped: false,
+        records: result.matches.length,
+        scannedTo: result.scannedBytes,
+        size: result.scannedBytes,
+        error: result.error,
+        warnings: [],
+      } satisfies ListResponse
+    }
+    return api.list(value.input, signal)
+  })
 
   const detailSource = createMemo(() => {
     const entry = selected()
@@ -133,6 +158,11 @@ export function LogPanel(props: Props) {
       setRows([])
       setHasMore(false)
       setSelected(undefined)
+      return
+    }
+    if (searchMode()) {
+      setRows(latest.entries)
+      setHasMore(false)
       return
     }
     setRows((current) => mergeSummaries(current, latest.entries))
@@ -222,6 +252,7 @@ export function LogPanel(props: Props) {
   }
 
   async function loadMore(): Promise<void> {
+    if (searchMode()) return
     const last = rows().at(-1)
     if (last === undefined || !hasMore() || loadingMore()) return
     moreAbort?.abort()
@@ -365,9 +396,9 @@ export function LogPanel(props: Props) {
   const subtitle = createMemo(() => {
     const current = status.latest
     if (current === undefined) return "waiting for the prompt logger rpc…"
-    return `${displayText(current.file.path, 500)} · ${formatBytes(current.file.bytes)} · ${current.index.entries} records${
-      current.index.capped ? " (capped)" : ""
-    }`
+    return `${displayText(current.file.path, 500)} · ${formatBytes(current.file.bytes)} · ${current.index.entries} ${
+      current.format === "v2" ? "requests" : "records"
+    }${current.index.capped ? " (capped)" : ""}`
   })
 
   const detailSections = createMemo(() => {
@@ -424,13 +455,13 @@ export function LogPanel(props: Props) {
                   options={[
                     { value: "all", label: "All records" },
                     { value: "assembled", label: "Assembled prompts" },
-                    { value: "http", label: "HTTP bodies" },
+                    { value: "http", label: isV2() ? "With HTTP body" : "HTTP bodies" },
                   ]}
                   onChange={(value) => changeType(value as TypeFilter)}
                 />
                 <ctx.ui.TextInput
-                  label="Filter"
-                  placeholder="Filter metadata…"
+                  label={isV2() ? "Search" : "Filter"}
+                  placeholder={isV2() ? "Search prompt content…" : "Filter metadata…"}
                   value={filterInput()}
                   onInput={onFilterInput}
                 />

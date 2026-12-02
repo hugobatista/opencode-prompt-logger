@@ -154,6 +154,10 @@ export function LogSettings() {
     await ctx.system.copy(path)
   }
 
+  const maintenance = () => status.latest?.settings.maintenance !== false
+  const current = () => status.latest
+  const isV2 = () => status.latest?.format === "v2"
+
   const rotateValue = createMemo<string | undefined>(() => {
     const value = status.latest?.settings.rotateBytes.value
     if (value === undefined) return undefined
@@ -193,10 +197,6 @@ export function LogSettings() {
     return [...new Set(list)].map((warning) => displayText(warning, 800))
   })
 
-  const maintenance = () => status.latest?.settings.maintenance !== false
-  const current = () => status.latest
-  const isV2 = () => status.latest?.format === "v2"
-
   return (
     <ctx.ui.SettingsLayout
       title="Prompt logger"
@@ -217,7 +217,7 @@ export function LogSettings() {
         <ctx.ui.SettingsRow
           id="enabled"
           title="Log model requests"
-          description={`Registers the model-request hooks. Turning this off keeps the viewer available. Origin: ${
+          description={`Records one row per model call with the assembled system prompt, the messages, the agent, the model and the tool names. Turning it off writes nothing; this viewer and these settings stay available. Origin: ${
             current()?.settings.enabled.origin ?? "…"
           }.`}
         >
@@ -232,7 +232,7 @@ export function LogSettings() {
         <ctx.ui.SettingsRow
           id="http"
           title="Log HTTP bodies"
-          description={`Adds the raw provider request body. It roughly doubles the volume. Origin: ${
+          description={`Stores the exact bytes the provider received and links them to the assembled request. Gzip, deflate, brotli and binary bodies are preserved and decoded only when opened. This is usually the largest part of the store. Origin: ${
             current()?.settings.http.origin ?? "…"
           }.`}
         >
@@ -249,10 +249,16 @@ export function LogSettings() {
           title={isV2() ? "Retention budget" : "Rotation point"}
           description={
             isV2()
-              ? `Sessions are pruned to this total storage budget, oldest first. Origin: ${
-                  current()?.settings.rotateBytes.origin ?? "…"
-                }.`
-              : `The current file becomes <file>.1; only one backup is kept. Origin: ${
+              ? `Total disk budget for every session. When the store passes it, the oldest sessions are deleted first. This value also keeps sessions for at most ${
+                  current()?.settings.retention?.maxAgeDays === 0
+                    ? "unlimited time"
+                    : `${current()?.settings.retention?.maxAgeDays ?? "…"} days`
+                } and ${
+                  current()?.settings.retention?.maxSessions === null
+                    ? "unlimited sessions"
+                    : `at most ${current()?.settings.retention?.maxSessions ?? "…"} sessions`
+                }. Origin: ${current()?.settings.rotateBytes.origin ?? "…"}.`
+              : `The current file becomes <file>.1 and a fresh file starts; only one backup is kept. Origin: ${
                   current()?.settings.rotateBytes.origin ?? "…"
                 }.`
           }
@@ -268,8 +274,8 @@ export function LogSettings() {
         </ctx.ui.SettingsRow>
         <ctx.ui.SettingsRow
           id="reset"
-          title="Reset to configuration"
-          description="Remove every runtime override and use the options in opencode.json(c)."
+          title="Reset runtime settings"
+          description="Removes every viewer override for logging, HTTP capture and the retention budget, and applies the values in opencode.json(c) again. It does not delete any log data."
         >
           <ctx.ui.Button size="small" variant="neutral" disabled={busy()} onClick={() => void resetSettings()}>
             Reset
@@ -280,8 +286,16 @@ export function LogSettings() {
       <ctx.ui.SettingsSection title="Log storage">
         <ctx.ui.SettingsRow
           id="path"
-          title={isV2() ? "Directory" : "Path"}
-          description={<span data-slot="pl-path">{current() === undefined ? "loading…" : displayText(current()!.file.path, 500)}</span>}
+          title={isV2() ? "Storage directory" : "Log path"}
+          description={
+            <span data-slot="pl-path">
+              {current() === undefined
+                ? "loading…"
+                : isV2()
+                  ? `${displayText(current()!.file.path, 500)} — one directory per session, with requests, shared messages, system prompts and body blobs.`
+                  : `${displayText(current()!.file.path, 500)} — the single NDJSON file.`}
+            </span>
+          }
         >
           <div data-slot="pl-row-actions">
             <ctx.ui.Button size="small" variant="ghost" onClick={() => void copyPath()}>
@@ -294,30 +308,32 @@ export function LogSettings() {
         </ctx.ui.SettingsRow>
         <ctx.ui.SettingsRow
           id="size"
-          title="Size"
+          title={isV2() ? "Storage size" : "File size"}
           description={
             current() === undefined
               ? "loading…"
               : isV2()
-                ? formatBytes(current()!.file.bytes)
-                : `${formatBytes(current()!.file.bytes)} · backup ${formatBytes(current()!.backup.bytes)}`
+                ? `${formatBytes(current()!.file.bytes)} on disk across all sessions and body blobs.`
+                : `${formatBytes(current()!.file.bytes)} in the current file, plus ${formatBytes(current()!.backup.bytes)} in the rotated backup.`
           }
         />
         <ctx.ui.SettingsRow
           id="index"
-          title="Index"
+          title={isV2() ? "Request index" : "Record index"}
           description={
             current() === undefined
               ? "loading…"
-              : `${current()!.index.entries} ${isV2() ? "requests" : "records"} · ${current()!.index.state}${
+              : `${current()!.index.entries} ${isV2() ? "requests" : "records"} indexed · state ${current()!.index.state}${
                   current()!.index.capped ? " · capped" : ""
-                }`
+                }. The index is built lazily when the viewer first asks for this store.`
           }
         />
         <ctx.ui.SettingsRow
           id="maintenance"
-          title="Maintenance"
-          description="Set from the maintenance option in opencode.json(c); it is not changed by the viewer."
+          title="Delete and truncate actions"
+          description={`When disabled, every destructive action in this page and in the panel is refused. It is set by the maintenance option in opencode.json(c), not by this page. Current state: ${
+            maintenance() ? "enabled" : "disabled"
+          }.`}
         >
           <span data-slot="pl-path">{maintenance() ? "enabled" : "disabled"}</span>
         </ctx.ui.SettingsRow>
@@ -371,7 +387,11 @@ export function LogSettings() {
         <ctx.ui.SettingsRow
           id="truncate-all"
           title={isV2() ? "Delete all session logs" : "Truncate everything"}
-          description={isV2() ? "Remove every session directory and its body blobs." : "Empty the current log and remove the backup."}
+          description={
+            isV2()
+              ? "Removes every session directory, its shared messages and its HTTP body blobs. The next request starts a fresh session store. This cannot be undone."
+              : "Empties the current file and removes the rotated backup. This cannot be undone."
+          }
         >
           <ctx.ui.Button
             size="small"

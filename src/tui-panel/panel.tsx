@@ -71,6 +71,8 @@ export function LogView(props: {
   let debounceTimer: ReturnType<typeof setTimeout> | undefined
   let unsubscribe: (() => void) | undefined
   let disposed = false
+  let lastSearchKey = ""
+  let lastSearchAt = 0
 
   function errorMessage(cause: unknown): string {
     if (cause instanceof Error) return cause.message
@@ -122,6 +124,39 @@ export function LogView(props: {
     listAbort = controller
     setLoading(true)
     try {
+      const query = isV2() ? filter().trim() : ""
+      if (query !== "") {
+        if (mode === "more") {
+          setHasMore(false)
+          return
+        }
+        const searchKey = `${query}\u0000${source()}\u0000${scope()}\u0000${props.sessionID ?? ""}\u0000${type()}`
+        // The live poll refreshes the normal list every two seconds. A content
+        // search over the store is heavier: keep its result for a few seconds
+        // unless the user explicitly refreshes or changes a filter.
+        if (mode === "refresh" && searchKey === lastSearchKey && Date.now() - lastSearchAt < 5_000) return
+        const result = await api().search(
+          {
+            source: source(),
+            ...(scope() === "session" && props.sessionID !== undefined ? { sessionID: props.sessionID } : {}),
+            ...(type() === "all" ? {} : { type: type() }),
+            query,
+            limit: 50,
+            ignoreCase: true,
+          },
+          controller.signal,
+        )
+        if (generation !== listGeneration) return
+        lastSearchKey = searchKey
+        lastSearchAt = Date.now()
+        setEntries(result.matches.map((match) => match.entry))
+        setHasMore(false)
+        setIndexing(false)
+        setError(result.error ?? undefined)
+        setCursor(0)
+        return
+      }
+
       const last = mode === "more" ? entries().at(-1) : undefined
       const before = last?.cursor === undefined ? last?.offset : undefined
       const cursor = last?.cursor
@@ -424,19 +459,39 @@ export function LogView(props: {
       options: [
         {
           title: `Logging: ${current.settings.enabled.value ? "on" : "off"} (${origin(current.settings.enabled)})`,
+          description:
+            "Record one assembled request per model call: system prompt, messages, agent, model and tools. Off writes nothing and keeps the viewer available.",
           value: "enabled",
         },
         {
           title: `HTTP bodies: ${current.settings.http.value ? "on" : "off"} (${origin(current.settings.http)})`,
+          description:
+            "Capture the exact provider request body as bytes and link it to the assembled request. Gzip and binary bodies stay lossless. Usually the largest part of the store.",
           value: "http",
         },
         {
           title: `${isV2() ? "Disk budget" : "Rotation"}: ${rotateLabel(current.settings.rotateBytes.value)} (${origin(
             current.settings.rotateBytes,
           )})`,
+          description: isV2()
+            ? `Total size of all sessions. Oldest sessions are deleted first. Also keeps sessions for at most ${
+                current.settings.retention?.maxAgeDays === 0
+                  ? "unlimited time"
+                  : `${current.settings.retention?.maxAgeDays ?? "…"} days`
+              } and ${
+                current.settings.retention?.maxSessions === null
+                  ? "unlimited sessions"
+                  : `${current.settings.retention?.maxSessions ?? "…"} sessions`
+              }.`
+            : "Rename the current file to <file>.1 and start a fresh file. Only one backup is kept.",
           value: "rotate",
         },
-        { title: "Reset to the configuration file", value: "reset" },
+        {
+          title: "Reset to the configuration file",
+          description:
+            "Remove every runtime override for logging, HTTP capture and the disk budget. Applies opencode.json(c) again; does not delete data.",
+          value: "reset",
+        },
       ],
     })
     if (choice === undefined) return
@@ -465,6 +520,14 @@ export function LogView(props: {
       current: current.settings.rotateBytes.value === 0 ? false : current.settings.rotateBytes.value,
       options: ROTATE_PRESETS.map((preset) => ({
         title: preset.value === false ? (isV2() ? "No budget" : "Never rotate") : preset.title,
+        description:
+          preset.value === false
+            ? isV2()
+              ? "No total byte budget. The age and session limits still apply."
+              : "The file grows without a size limit."
+            : isV2()
+              ? `${preset.title} total budget across all sessions; the oldest sessions are removed first.`
+              : `Rotate when the file reaches ${preset.title}.`,
         value: preset.value,
       })),
     })
@@ -473,9 +536,11 @@ export function LogView(props: {
 
   async function filterDialog(): Promise<void> {
     const value = await props.ctx.ui.dialog.prompt({
-      title: "Filter entries",
-      description: "Matches session, agent, model, type, kind and URL. It does not search prompt content.",
-      placeholder: "ses_, anthropic, context…",
+      title: isV2() ? "Search entries" : "Filter entries",
+      description: isV2()
+        ? "Searches the system prompt, messages, HTTP bodies and metadata in this store. Leave empty to clear."
+        : "Matches session, agent, model, type, kind and URL. It does not search prompt content.",
+      placeholder: isV2() ? "AGENTS.md, tool output, a model name…" : "ses_, anthropic, context…",
       value: filter(),
     })
     if (value !== undefined) setFilter(value.trim())
@@ -530,8 +595,10 @@ export function LogView(props: {
             }${index?.capped === true ? " (capped)" : ""}`,
       settings === undefined
         ? `scope ${scope()} · type ${type()} · live ${live() ? "on" : "off"}`
-        : `scope ${scope()} · ${isV2() ? "" : `source ${source()} · `}type ${type()} · live ${live() ? "on" : "off"}${
-            filter() === "" ? "" : ` · filter “${filter()}”`
+        : `scope ${scope()} · ${isV2() ? "" : `source ${source()} · `}type ${
+            isV2() && type() === "http" ? "with-body" : type()
+          } · live ${live() ? "on" : "off"}${
+            filter() === "" ? "" : ` · ${isV2() ? "search" : "filter"} “${filter()}”`
           } · logging ${settings.enabled.value ? "on" : "off"} (${settings.enabled.origin}) · http ${
             settings.http.value ? "on" : "off"
           } · ${isV2() ? "budget" : "rotate"} ${rotateLabel(settings.rotateBytes.value)}`,
@@ -559,7 +626,7 @@ export function LogView(props: {
   const listFooter = createMemo(() => {
     if (!help()) return "j/k move · enter open · n more · ? help · esc close"
     return isV2()
-      ? `j/k move · g/G first/last · enter open · n more · a scope · t type · f filter · l live · x delete session · R refresh · c settings · esc close`
+      ? `j/k move · g/G first/last · enter open · n more · a scope · t type · f search · l live · x delete session · R refresh · c settings · esc close`
       : `j/k move · g/G first/last · enter open · n more · s source · a scope · t type · f filter · l live · r rotate · x truncate · b backup · R refresh · c settings · esc close`
   })
 
@@ -570,7 +637,9 @@ export function LogView(props: {
     isV2()
       ? "a shows all sessions; t cycles the record type. The v2 store has no rotated backup."
       : "s switches to the rotated backup; a shows all sessions; t cycles the record type.",
-    "f filters metadata; it never searches prompt content.",
+    isV2()
+      ? "f searches prompt content: system prompt, messages, HTTP bodies and metadata."
+      : "f filters metadata; it never searches prompt content.",
     isV2()
       ? "x deletes this session's log, shift+x deletes every session log, and c opens settings. Retention prunes the store instead of rotating a file."
       : "r rotates now, x truncates the current log, b deletes the backup, c opens settings.",
