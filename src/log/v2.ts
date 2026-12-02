@@ -673,8 +673,8 @@ function summaryOf(entry: V2Entry): LogSummary {
     url: entry.http?.url ?? null,
     key: entry.key,
     cursor: entry.cursor,
-    messages: entry.messages ?? undefined,
-    bodyBytes: entry.bodyBytes ?? undefined,
+    ...(entry.messages === null ? {} : { messages: entry.messages }),
+    ...(entry.bodyBytes === null ? {} : { bodyBytes: entry.bodyBytes }),
     hasBody: entry.hasBody,
   }
 }

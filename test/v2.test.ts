@@ -73,6 +73,8 @@ describe("v2 writer", () => {
     expect(list.entries).toHaveLength(2)
     expect(list.entries[0]?.type).toBe("assembled")
     expect(list.entries[0]?.sessionID).toBe("ses_a")
+    expect(Object.prototype.hasOwnProperty.call(list.entries[0], "bodyBytes")).toBe(false)
+    expect(Object.prototype.hasOwnProperty.call(list.entries[0], "messages")).toBe(true)
     const newest = list.entries.reduce((left, right) => ((left.messages ?? 0) >= (right.messages ?? 0) ? left : right))
     expect(newest.messages).toBe(2)
     expect(list.entries[0]?.key).toBeString()
@@ -134,6 +136,9 @@ describe("v2 writer", () => {
     const list = v2List(join(ROOT, "binary"), { limit: 10 })
     const entry = list.entries[0]
     expect(entry?.type).toBe("http")
+    // Optional summary fields must be absent, not present with `undefined`:
+    // the RPC schema validates the in-memory object before serialising it.
+    expect(Object.prototype.hasOwnProperty.call(entry, "messages")).toBe(false)
     const read = v2Read(join(ROOT, "binary"), entry?.key ?? "")
     const record = read.record as Record<string, unknown>
     expect(record.type).toBe("http")
