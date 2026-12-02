@@ -16,8 +16,6 @@ export type Options = {
    * HTTP body blobs. Defaults to the plugin's per-user state directory.
    */
   directory?: string
-  /** `both` (default), `http`, or `assembled`. */
-  mode?: "both" | "http" | "assembled"
   /**
    * v2 retention. The total budget otherwise follows `rotateBytes`; sessions
    * older than `maxAgeDays` and beyond `maxSessions` are removed.
@@ -27,7 +25,7 @@ export type Options = {
     maxAgeDays?: number
     maxSessions?: number
   }
-  /** Log the raw HTTP body of every model request. */
+  /** Log the raw HTTP body of every model request. Assembled requests are separate. */
   http?: boolean
   /** Turn logging off: no writes, no output file. The viewer RPC stays active. */
   enabled?: boolean

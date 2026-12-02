@@ -336,8 +336,6 @@ Remove-Item $LOG, "$LOG.1" -ErrorAction SilentlyContinue
   Cheapest fix, and nothing else is written.
 - Set `"http": false` to drop the raw bodies: in v2 they are usually the largest
   part of the store; in v1 the `http` record roughly doubles each request.
-- Set `"mode": "assembled"` or `"mode": "http"` to keep only one view of the
-  request.
 - Lower `retention.maxTotalBytes`, `maxAgeDays` or `maxSessions`.
 - Point `directory` (or the legacy `file`) at a volume with room, not at a
   small or memory-backed one.
@@ -437,7 +435,6 @@ Desktop reads its GUI from the background server that loads
 | `directory`   | string                | OS state directory    | v2 store root. One directory per session, with deduplicated messages and body blobs. A relative path is resolved against the project directory. |
 | `file`        | string                | —                     | Legacy v1 NDJSON destination. Setting it (without `directory`) selects the single-file format instead of v2.                                     |
 | `http`        | boolean               | `true`                | Keep the raw provider body. `false` records only assembled requests.                                                                            |
-| `mode`        | `both`, `http`, `assembled` | `both`          | v2 only: keep both views, only the provider body, or only the assembled request.                                                                |
 | `rotateBytes` | number or false       | `268435456` (256 MiB) | v1: rotation point, with one `<file>.1` backup. v2: total retention budget unless `retention.maxTotalBytes` overrides it. `false` disables it.   |
 | `retention`   | object                | see below             | v2 only: `maxTotalBytes` (number or `false`), `maxAgeDays` (30), `maxSessions` (200).                                                           |
 | `maintenance` | boolean               | `true`                | Allow the viewer to delete sessions or truncate/rotate. `false` makes those actions read-only; `enabled` and `http` can still be changed.         |
@@ -470,7 +467,7 @@ viewer override  >  opencode.json(c) option  >  built-in default
 
 The settings page and the TUI settings dialog always show the effective value
 and its origin, and **Reset to configuration** removes every override. `file`,
-`directory`, `mode`, `retention` and `maintenance` are intentionally not
+`directory`, `retention` and `maintenance` are intentionally not
 overridable: changing the storage format, moving the store, or opening the
 destructive actions at runtime is a configuration decision, not a UI toggle.
 

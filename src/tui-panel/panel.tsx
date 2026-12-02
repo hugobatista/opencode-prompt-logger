@@ -22,17 +22,6 @@ const ROTATE_PRESETS: readonly { title: string; value: number | false }[] = [
   { title: "Never rotate", value: false },
 ]
 
-function modeLabel(mode: "both" | "http" | "assembled" | undefined): string {
-  switch (mode) {
-    case "http":
-      return "HTTP body only"
-    case "assembled":
-      return "Assembled prompt only"
-    default:
-      return "Assembled prompt + HTTP body"
-  }
-}
-
 /**
  * The prompt log viewer, shared by the session panel and the global page.
  *
@@ -485,7 +474,7 @@ export function LogView(props: {
             current.settings.rotateBytes,
           )})`,
           description: isV2()
-            ? `What gets recorded: ${modeLabel(current.settings.mode?.value)}. Total size of all sessions. Oldest sessions are deleted first. Also keeps sessions for at most ${
+            ? `Total size of all sessions. Oldest sessions are deleted first. Also keeps sessions for at most ${
                 current.settings.retention?.maxAgeDays === 0
                   ? "unlimited time"
                   : `${current.settings.retention?.maxAgeDays ?? "…"} days`

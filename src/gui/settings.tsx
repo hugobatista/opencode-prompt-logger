@@ -34,17 +34,6 @@ function warningLabel(warning: string): string {
   }
 }
 
-function modeLabel(mode: "both" | "http" | "assembled" | undefined): string {
-  switch (mode) {
-    case "http":
-      return "HTTP body only"
-    case "assembled":
-      return "Assembled prompt only"
-    default:
-      return "Assembled prompt + HTTP body"
-  }
-}
-
 /**
  * Settings page: effective log settings, file health and the maintenance
  * actions. It never lists records; the session panel is the viewer.
@@ -255,23 +244,12 @@ export function LogSettings() {
             onChange={(checked) => void apply({ http: checked })}
           />
         </ctx.ui.SettingsRow>
-        <Show when={isV2()}>
-          <ctx.ui.SettingsRow
-            id="mode"
-            title="What gets recorded"
-            description={`“Assembled prompt + HTTP body” keeps both: the prompt OpenCode built (system, messages, tools) and the exact bytes sent to the provider. “Assembled prompt only” omits the provider body. “HTTP body only” keeps just those bytes; it is smaller, but the system prompt and message view are not available. Set with the mode option in opencode.json(c); it changes the storage shape, so the viewer cannot change it. Origin: ${
-              current()?.settings.mode?.origin ?? "…"
-            }.`}
-          >
-            <span data-slot="pl-path">{modeLabel(current()?.settings.mode?.value)}</span>
-          </ctx.ui.SettingsRow>
-        </Show>
         <ctx.ui.SettingsRow
           id="rotate"
           title={isV2() ? "Retention budget" : "Rotation point"}
           description={
             isV2()
-              ? `What gets recorded: ${modeLabel(current()?.settings.mode?.value)}. Total disk budget for every session. When the store passes it, the oldest sessions are deleted first. This value also keeps sessions for at most ${
+              ? `Total disk budget for every session. When the store passes it, the oldest sessions are deleted first. This value also keeps sessions for at most ${
                   current()?.settings.retention?.maxAgeDays === 0
                     ? "unlimited time"
                     : `${current()?.settings.retention?.maxAgeDays ?? "…"} days`

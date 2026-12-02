@@ -138,7 +138,6 @@ export default Plugin.define({
     const root = format === "v2" ? resolveLogDirectory(configuredDirectory ? options.directory : undefined, ctx.location?.directory) : ""
     const backup = format === "v1" ? `${file}.1` : ""
     const maintenance = options.maintenance !== false
-    const mode = options.mode === "http" || options.mode === "assembled" ? options.mode : "both"
 
     let overrides: SettingsOverrides = {}
     try {
@@ -225,7 +224,7 @@ export default Plugin.define({
             write?.(assembledRecord(kind, event))
             return
           }
-          if (mode !== "http") v2?.writeAssembled(kind, event)
+          v2?.writeAssembled(kind, event)
         }),
       )
     }
@@ -236,7 +235,7 @@ export default Plugin.define({
           write?.(await httpRecord(event))
           return
         }
-        if (mode !== "assembled") await v2?.writeHttp(event)
+        await v2?.writeHttp(event)
       }),
     )
 
@@ -273,7 +272,6 @@ export default Plugin.define({
                 rotateBytes: settings.rotateBytes,
                 file: { value: file, origin: originOf(options) },
                 maintenance,
-                mode: { value: "both", origin: "default" },
                 retention: { maxTotalBytes: null, maxAgeDays: 0, maxSessions: null },
               },
               index: indexInfo(file),
@@ -313,10 +311,6 @@ export default Plugin.define({
               rotateBytes: settings.rotateBytes,
               file: { value: root, origin: originOf(options) },
               maintenance,
-              mode: {
-                value: mode,
-                origin: options.mode === undefined ? "default" : "config",
-              },
               retention: {
                 maxTotalBytes: Number.isFinite(retention.maxTotalBytes) ? retention.maxTotalBytes : null,
                 maxAgeDays: retention.maxAgeDays,
