@@ -388,6 +388,12 @@ describe("prompt-logger plugin", () => {
     expect(read.record.type).toBe("assembled")
     expect((read.record.http as Record<string, unknown>).body).toContain("hello")
 
+    const found = (await harness.call("search", { query: "hello", ignoreCase: true })) as {
+      matches: readonly { snippet: string }[]
+    }
+    expect(found.matches.length).toBeGreaterThan(0)
+    expect(found.matches[0]?.snippet).toContain("hello")
+
     const truncated = (await harness.call("truncate", {
       target: "current",
       sessionID: "ses_v2",

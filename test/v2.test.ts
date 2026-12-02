@@ -11,6 +11,7 @@ import {
   v2List,
   v2Prune,
   v2Read,
+  v2Search,
   v2SessionDir,
   v2Status,
 } from "../src/log/v2"
@@ -231,6 +232,42 @@ describe("v2 writer", () => {
     const system = (read.record as Record<string, unknown>).system as Array<{ text?: string }>
     expect(read.truncated).toBe(true)
     expect(system[0]?.text?.length ?? 0).toBeLessThanOrEqual(1024)
+  })
+
+  test("searches system, messages, HTTP bodies and metadata", async () => {
+    const root = join(ROOT, "search")
+    const writer = createV2Writer(root, { onError: (error) => { throw error } })
+    writer.writeAssembled("context", assembled("ses_search", [{ role: "user", content: "a needle in a message" }], [
+      { type: "text", text: "system prompt with a needle" },
+    ]))
+    await writer.writeHttp({
+      sessionID: "ses_search",
+      agent: "plan",
+      model: { providerID: "anthropic", id: "claude" },
+      kind: "primary",
+      request: request(gzipSync(Buffer.from(JSON.stringify({ body: "a needle in the provider body" }))), {
+        "content-encoding": "gzip",
+      }),
+    })
+
+    const bySystem = v2Search(root, { query: "needle", ignoreCase: true })
+    expect(bySystem.matches).toHaveLength(1)
+    expect(bySystem.matches[0]?.snippet).toContain("needle")
+
+    const byMessage = v2Search(root, { query: "a needle in a message", ignoreCase: true })
+    expect(byMessage.matches).toHaveLength(1)
+
+    const byBody = v2Search(root, { query: "provider body", ignoreCase: true })
+    expect(byBody.matches).toHaveLength(1)
+
+    const byMetadata = v2Search(root, { query: "ses_search" })
+    expect(byMetadata.matches).toHaveLength(1)
+
+    const byMissing = v2Search(root, { query: "not-present-anywhere" })
+    expect(byMissing.matches).toHaveLength(0)
+
+    const bySession = v2Search(root, { query: "needle", sessionID: "other" })
+    expect(bySession.matches).toHaveLength(0)
   })
 
   test("marks a record with a missing message line as truncated", async () => {

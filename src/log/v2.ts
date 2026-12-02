@@ -13,7 +13,18 @@ import {
 import { join } from "node:path"
 import type { AssembledEvent, HttpEvent } from "../core"
 import { captureBodyBytes, decodeStoredBody, sliceUtf8, type BodyEncoding } from "./body"
-import { MAX_RECORD_BYTES, clampInteger, clampPage, normalizeSource } from "./limits"
+import {
+  MAX_RECORD_BYTES,
+  MAX_SEARCH_QUERY,
+  MAX_SEARCH_RESULTS,
+  boundedString,
+  clampInteger,
+  clampPage,
+  clampSearchBytes,
+  clampSearchMs,
+  normalizeSource,
+} from "./limits"
+import { LogError, type SearchInput, type SearchMatch, type SearchOutput } from "./read"
 import { hardenDirectory, hardenFile, inspectPath } from "./paths"
 import { modelRef } from "./summary"
 import type { LogFilters, LogSummary, ModelRef } from "./types"
@@ -135,6 +146,7 @@ type Cache = {
 
 const caches = new Map<string, Cache>()
 const readCaches = new Map<string, MapCache>()
+const searchCaches = new Map<string, { at: number; output: SearchOutput }>()
 const armedV2 = new Set<string>()
 
 /** A viewer has read from this store; writes may now emit change events. */
@@ -535,6 +547,9 @@ export function invalidateV2(root: string): void {
   for (const key of readCaches.keys()) {
     if (key.startsWith(prefix)) readCaches.delete(key)
   }
+  for (const key of searchCaches.keys()) {
+    if (key.startsWith(`${root}|`)) searchCaches.delete(key)
+  }
 }
 
 export function ensureV2(root: string): Cache {
@@ -645,6 +660,25 @@ export type V2ListOutput = {
   readonly error: string | null
 }
 
+function summaryOf(entry: V2Entry): LogSummary {
+  return {
+    offset: 0,
+    bytes: entry.bytes,
+    at: entry.at,
+    type: entry.type,
+    kind: entry.kind,
+    sessionID: entry.sessionID,
+    agent: entry.agent,
+    model: entry.model,
+    url: entry.http?.url ?? null,
+    key: entry.key,
+    cursor: entry.cursor,
+    messages: entry.messages ?? undefined,
+    bodyBytes: entry.bodyBytes ?? undefined,
+    hasBody: entry.hasBody,
+  }
+}
+
 export function v2List(root: string, input: V2ListInput): V2ListOutput {
   armV2(root)
   const cache = ensureV2(root)
@@ -668,22 +702,7 @@ export function v2List(root: string, input: V2ListInput): V2ListOutput {
   for (const entry of cache.sorted) {
     if (input.cursor !== undefined && entry.cursor >= input.cursor) continue
     if (!matches(entry, input)) continue
-    entries.push({
-      offset: 0,
-      bytes: entry.bytes,
-      at: entry.at,
-      type: entry.type,
-      kind: entry.kind,
-      sessionID: entry.sessionID,
-      agent: entry.agent,
-      model: entry.model,
-      url: entry.http?.url ?? null,
-      key: entry.key,
-      cursor: entry.cursor,
-      messages: entry.messages ?? undefined,
-      bodyBytes: entry.bodyBytes ?? undefined,
-      hasBody: entry.hasBody,
-    })
+    entries.push(summaryOf(entry))
     if (entries.length > limit) {
       hasMore = true
       entries.pop()
@@ -701,6 +720,161 @@ export function v2List(root: string, input: V2ListInput): V2ListOutput {
     size: cache.requestBytes,
     error: cache.error,
   }
+}
+
+function snippetOf(text: string, needle: string, ignoreCase: boolean): string {
+  const haystack = ignoreCase ? text.toLowerCase() : text
+  const at = haystack.indexOf(ignoreCase ? needle.toLowerCase() : needle)
+  if (at < 0) return ""
+  const start = Math.max(0, at - 60)
+  const end = Math.min(text.length, at + needle.length + 80)
+  const body = text.slice(start, end).replace(/\s+/g, " ").trim()
+  return `${start > 0 ? "…" : ""}${body}${end < text.length ? "…" : ""}`
+}
+
+function metadataText(entry: V2Entry): string {
+  const model = entry.model === null ? "" : [entry.model.providerID, entry.model.id, entry.model.variant].filter(Boolean).join("/")
+  return [entry.at, entry.type, entry.kind, entry.sessionID, entry.agent, model, entry.http?.url]
+    .filter((value): value is string => typeof value === "string" && value !== "")
+    .join(" ")
+}
+
+/**
+ * Bounded content search over the v2 store. Metadata is checked first, then the
+ * system prompt, the message bodies and finally the raw HTTP body. Body blobs
+ * are decoded only when their entry is reached, and both a byte and a time
+ * budget stop the scan early.
+ */
+export function v2Search(root: string, input: SearchInput, signal?: AbortSignal): SearchOutput {
+  armV2(root)
+  const cache = ensureV2(root)
+  const query = boundedString(input.query, MAX_SEARCH_QUERY)
+  if (query === undefined) throw new LogError("bad_request", "query must not be empty")
+  if (normalizeSource(input.source) === "backup") {
+    return {
+      matches: [],
+      partial: false,
+      indexing: false,
+      scannedBytes: 0,
+      skipped: 0,
+      capped: false,
+      error: cache.error,
+    }
+  }
+
+  const cacheKey = [
+    root,
+    cache.requestBytes,
+    input.sessionID ?? "",
+    input.type ?? "",
+    input.kind ?? "",
+    input.agent ?? "",
+    input.model ?? "",
+    input.limit ?? "",
+    input.budgetBytes ?? "",
+    input.budgetMs ?? "",
+    input.ignoreCase === true ? "i" : "s",
+    query,
+  ].join("|")
+  const cached = searchCaches.get(cacheKey)
+  if (cached !== undefined && Date.now() - cached.at < 5_000) return cached.output
+
+  const limit = clampInteger(input.limit, 1, MAX_SEARCH_RESULTS, 50)
+  const budgetBytes = clampSearchBytes(input.budgetBytes)
+  const budgetMs = clampSearchMs(input.budgetMs)
+  const filters = { ...input, query: undefined }
+  const ignoreCase = input.ignoreCase === true
+  const needle = ignoreCase ? query.toLowerCase() : query
+  const matchesOut: SearchMatch[] = []
+  let scannedBytes = 0
+  let skipped = 0
+  let partial = false
+  const started = performance.now()
+
+  for (const entry of cache.sorted) {
+    if (signal?.aborted === true || performance.now() - started >= budgetMs || scannedBytes >= budgetBytes) {
+      partial = true
+      break
+    }
+    if (!matches(entry, filters)) continue
+
+    const metadata = metadataText(entry)
+    const metadataHaystack = ignoreCase ? metadata.toLowerCase() : metadata
+    if (metadataHaystack.includes(needle)) {
+      matchesOut.push({ entry: summaryOf(entry), snippet: snippetOf(metadata, query, ignoreCase) })
+      if (matchesOut.length >= limit) {
+        partial = true
+        break
+      }
+      continue
+    }
+
+    let snippet = ""
+    if (entry.assembled !== null) {
+      const maps = mapsFor(root, entry.sessionDir)
+      const system = maps.systems.get(entry.assembled.systemHash)
+      if (system !== undefined) {
+        const text = JSON.stringify(system) ?? ""
+        scannedBytes += Buffer.byteLength(text, "utf8")
+        snippet = snippetOf(text, query, ignoreCase)
+      } else {
+        skipped += 1
+      }
+      if (snippet === "") {
+        for (const hash of entry.assembled.messageHashes) {
+          const message = maps.messages.get(hash)
+          if (message === undefined) {
+            skipped += 1
+            continue
+          }
+          const text = JSON.stringify(message) ?? ""
+          scannedBytes += Buffer.byteLength(text, "utf8")
+          snippet = snippetOf(text, query, ignoreCase)
+          if (snippet !== "") break
+          if (scannedBytes >= budgetBytes || performance.now() - started >= budgetMs) break
+        }
+      }
+    }
+    if (snippet === "" && entry.http !== null) {
+      const stored = readBody(root, entry.sessionDir, entry.http.bodyHash)
+      if (stored === null) {
+        skipped += 1
+      } else {
+        const decoded = decodeStoredBody(stored, entry.http.bodyEncoding)
+        if (decoded.text === null) {
+          skipped += 1
+        } else {
+          scannedBytes += Buffer.byteLength(decoded.text, "utf8")
+          snippet = snippetOf(decoded.text, query, ignoreCase)
+        }
+      }
+    }
+
+    if (snippet !== "") {
+      matchesOut.push({ entry: summaryOf(entry), snippet })
+      if (matchesOut.length >= limit) {
+        partial = true
+        break
+      }
+    }
+  }
+
+  const output: SearchOutput = {
+    matches: matchesOut,
+    partial,
+    indexing: false,
+    scannedBytes,
+    skipped,
+    capped: false,
+    error: cache.error,
+  }
+  searchCaches.set(cacheKey, { at: Date.now(), output })
+  while (searchCaches.size > 8) {
+    const oldest = searchCaches.keys().next().value
+    if (oldest === undefined) break
+    searchCaches.delete(oldest)
+  }
+  return output
 }
 
 function mapCache(root: string, sessionDirName: string): MapCache {

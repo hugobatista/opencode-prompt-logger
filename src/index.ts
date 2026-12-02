@@ -24,6 +24,7 @@ import {
   v2List,
   v2Prune,
   v2Read,
+  v2Search,
   v2Status,
 } from "./log/v2"
 import {
@@ -272,6 +273,7 @@ export default Plugin.define({
                 rotateBytes: settings.rotateBytes,
                 file: { value: file, origin: originOf(options) },
                 maintenance,
+                retention: { maxTotalBytes: null, maxAgeDays: 0, maxSessions: null },
               },
               index: indexInfo(file),
               lastWriteAt,
@@ -280,6 +282,7 @@ export default Plugin.define({
           }
 
           const info = v2Status(root)
+          const retention = resolveRetention(options, effective.rotateBytes)
           const state = inspectPath(root)
           const stats = (() => {
             try {
@@ -309,6 +312,11 @@ export default Plugin.define({
               rotateBytes: settings.rotateBytes,
               file: { value: root, origin: originOf(options) },
               maintenance,
+              retention: {
+                maxTotalBytes: Number.isFinite(retention.maxTotalBytes) ? retention.maxTotalBytes : null,
+                maxAgeDays: retention.maxAgeDays,
+                maxSessions: Number.isFinite(retention.maxSessions) ? retention.maxSessions : null,
+              },
             },
             index: {
               armed: true,
@@ -361,10 +369,10 @@ export default Plugin.define({
         },
 
         search: async (input, context): Promise<SearchResponse> => {
-          if (format === "v2") {
-            return context.error("bad_request", "content search is not available for the v2 store yet", {}) as never
-          }
           try {
+            if (format === "v2") {
+              return await v2Search(root, input as SearchRequest, context.signal)
+            }
             return await searchLog(file, input as SearchRequest, context.signal)
           } catch (error) {
             return rpcFailure(context, error)
