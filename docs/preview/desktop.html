@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Prompt logger desktop indicator</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #161616;
+        --bg-deep: #111111;
+        --layer: #242424;
+        --border: #ffffff1a;
+        --text: #fafafa;
+        --muted: #aeaeae;
+        --faint: #7b7b7b;
+        --green: #6bd586;
+        --mono: "JetBrains Mono", "Fira Code", "SFMono-Regular", Menlo, Consolas, monospace;
+        --sans: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      html,
+      body {
+        min-height: 100vh;
+      }
+
+      body {
+        margin: 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 32px;
+        background: var(--bg-deep);
+        color: var(--text);
+        font-family: var(--sans);
+      }
+
+      .window {
+        width: 936px;
+        overflow: hidden;
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        background: var(--bg);
+        box-shadow: 0 22px 60px #00000066;
+      }
+
+      .titlebar {
+        display: flex;
+        align-items: center;
+        gap: 14px;
+        height: 44px;
+        padding: 0 14px;
+        border-bottom: 1px solid var(--border);
+        background: var(--bg-deep);
+      }
+
+      .app {
+        font-size: 12px;
+        font-weight: 650;
+        letter-spacing: 0.01em;
+      }
+
+      .crumb {
+        flex: 1;
+        min-width: 0;
+        overflow: hidden;
+        color: var(--muted);
+        font-size: 12px;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .crumb b {
+        color: var(--text);
+        font-weight: 500;
+      }
+
+      .pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        height: 26px;
+        padding: 0 9px;
+        border: 1px solid #6bd58633;
+        border-radius: 7px;
+        background: #6bd58612;
+        color: var(--green);
+        font-size: 11px;
+        font-weight: 600;
+      }
+
+      .pill svg {
+        width: 14px;
+        height: 14px;
+      }
+
+      .chrome {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        margin-left: 6px;
+        color: var(--faint);
+        font-size: 13px;
+        letter-spacing: 0.12em;
+      }
+
+      .session {
+        padding: 18px 20px 24px;
+      }
+
+      .session-head {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        min-width: 0;
+      }
+
+      .session-title {
+        flex: 1;
+        min-width: 0;
+        overflow: hidden;
+        font-size: 14px;
+        font-weight: 600;
+        letter-spacing: -0.01em;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .branch {
+        padding: 2px 7px;
+        border: 1px solid var(--border);
+        border-radius: 5px;
+        color: var(--muted);
+        font-family: var(--mono);
+        font-size: 10px;
+      }
+
+      .chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        height: 28px;
+        padding: 0 10px;
+        border: 1px solid transparent;
+        border-radius: 7px;
+        color: var(--text);
+        font-size: 12px;
+        font-weight: 500;
+        white-space: nowrap;
+      }
+
+      .chip svg {
+        width: 15px;
+        height: 15px;
+        color: var(--green);
+      }
+
+      .messages {
+        margin-top: 22px;
+        padding-top: 16px;
+        border-top: 1px solid var(--border);
+        font-size: 12px;
+        line-height: 1.6;
+        color: var(--muted);
+      }
+
+      .messages .user {
+        margin-bottom: 10px;
+        color: var(--text);
+      }
+
+      .messages .label {
+        color: var(--faint);
+        font-size: 10px;
+        letter-spacing: 0.04em;
+        text-transform: uppercase;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="window">
+      <div class="titlebar">
+        <span class="app">OpenCode</span>
+        <span class="crumb"><b>acme/api</b> · Fix the auth redirect</span>
+        <span class="pill">
+          <svg viewBox="0 0 16 16" aria-hidden="true">
+            <circle cx="8" cy="8" r="4" fill="currentColor" />
+            <circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-opacity="0.35" />
+          </svg>
+          Recording
+        </span>
+        <span class="chrome">— □ ×</span>
+      </div>
+
+      <div class="session">
+        <div class="session-head">
+          <span class="session-title">Fix the auth redirect</span>
+          <span class="branch">main</span>
+          <span class="chip">
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <circle cx="8" cy="8" r="4" fill="currentColor" />
+              <circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-opacity="0.35" />
+            </svg>
+            Prompt log
+          </span>
+        </div>
+
+        <div class="messages">
+          <div class="user">Fix the redirect after login; it drops the return-to path.</div>
+          <div class="label">assistant</div>
+          <div>The callback reads <code>?next=</code> after the session is created…</div>
+        </div>
+      </div>
+    </div>
+  </body>
+</html>

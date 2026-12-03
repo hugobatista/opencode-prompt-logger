@@ -29,6 +29,17 @@ if (existsSync(bundle)) {
       const layers: Array<{ commands?: Array<Record<string, unknown>> }> = []
       const navigations: unknown[] = []
       const ctx = {
+        client: {
+          rpc: () => ({
+            status: async () => ({
+              settings: { enabled: true },
+              sessionScope: { mode: "all", sessions: [], max: 50 },
+            }),
+            events: { on: () => () => {} },
+          }),
+        },
+        location: undefined,
+        data: { on: () => () => {} },
         ui: {
           slot: (claim: Record<string, unknown>) => {
             slots.push(claim)
@@ -54,9 +65,12 @@ if (existsSync(bundle)) {
         },
       }
       const cleanup = module.default.setup(ctx)
-      expect(slots).toHaveLength(1)
-      expect(slots[0]?.append).toBe("session.panel")
-      expect(typeof slots[0]?.render).toBe("function")
+      expect(slots.map((slot) => slot.append).sort()).toEqual([
+        "home.footer.status",
+        "prompt.footer.status",
+        "session.panel",
+      ])
+      expect(typeof slots.find((slot) => slot.append === "prompt.footer.status")?.render).toBe("function")
       expect(pages).toHaveLength(1)
       expect(pages[0]?.name).toBe("prompt-logger")
       expect(typeof pages[0]?.render).toBe("function")

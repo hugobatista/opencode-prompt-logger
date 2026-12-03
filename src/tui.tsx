@@ -2,6 +2,7 @@
 import { Plugin } from "@opencode/plugin/tui"
 import type { Context } from "@opencode/plugin/tui/context"
 import { LogView } from "./tui-panel/panel"
+import { LoggingBadge, createLoggingSnapshot } from "./tui-status"
 import { promptLogApi } from "./rpc-client"
 import { scopeLabel } from "./session-scope"
 import { toggleSessionArmed } from "./session-scope-client"
@@ -24,6 +25,10 @@ const PAGE_NAME = "prompt-logger"
 export default Plugin.define({
   id: "prompt-logger.tui",
   setup(ctx: Context) {
+    // One state snapshot feeds both footer badges. It reads the status once and
+    // follows `settingsChanged`, so the footer never polls.
+    const logging = createLoggingSnapshot(ctx)
+
     const disposePage = ctx.ui.router.register({
       name: PAGE_NAME,
       render: (input) => (
@@ -48,6 +53,23 @@ export default Plugin.define({
             close={() => input.close()}
           />
         ) : null,
+    })
+
+    // The status bar is the only always-visible TUI surface. A badge means
+    // "logging on"; it is absent while logging is off.
+    const disposeSessionStatus = ctx.ui.slot({
+      append: "prompt.footer.status",
+      render: (input) => (
+        <LoggingBadge
+          snapshot={logging.current}
+          theme={ctx.theme}
+          sessionID={input.sessionID}
+        />
+      ),
+    })
+    const disposeHomeStatus = ctx.ui.slot({
+      append: "home.footer.status",
+      render: () => <LoggingBadge snapshot={logging.current} theme={ctx.theme} />,
     })
 
     ctx.keymap.layer(() => {
@@ -122,6 +144,9 @@ export default Plugin.define({
     return () => {
       disposePage()
       disposePanel()
+      disposeSessionStatus()
+      disposeHomeStatus()
+      logging.dispose()
     }
   },
 })

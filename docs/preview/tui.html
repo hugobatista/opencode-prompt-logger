@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Prompt logger terminal indicator</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #161616;
+        --bg-deep: #111111;
+        --border: #ffffff1a;
+        --text: #fafafa;
+        --muted: #aeaeae;
+        --faint: #7b7b7b;
+        --green: #6bd586;
+        --mono: "JetBrains Mono", "Fira Code", "SFMono-Regular", Menlo, Consolas, monospace;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      html,
+      body {
+        min-height: 100vh;
+      }
+
+      body {
+        margin: 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 32px;
+        background: var(--bg-deep);
+        font-family: var(--mono);
+      }
+
+      .terminal {
+        width: 936px;
+        overflow: hidden;
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        background: var(--bg);
+        box-shadow: 0 22px 60px #00000066;
+      }
+
+      .bar {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        height: 38px;
+        padding: 0 14px;
+        border-bottom: 1px solid var(--border);
+        background: var(--bg-deep);
+        color: var(--muted);
+        font-size: 11px;
+      }
+
+      .dots {
+        display: flex;
+        gap: 5px;
+        margin-right: 6px;
+      }
+
+      .dots i {
+        width: 9px;
+        height: 9px;
+        border-radius: 50%;
+        background: #3a3a3a;
+      }
+
+      .body {
+        padding: 18px 20px 20px;
+        font-size: 13px;
+        line-height: 1.6;
+        color: var(--text);
+      }
+
+      .prompt {
+        padding: 10px 12px;
+        border: 1px solid var(--border);
+        border-radius: 7px;
+        color: var(--muted);
+      }
+
+      .footer {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 18px;
+        margin-top: 10px;
+        color: var(--faint);
+        font-size: 11px;
+      }
+
+      .badge {
+        color: var(--green);
+        font-weight: 650;
+      }
+
+      .message {
+        margin-top: 20px;
+        color: var(--muted);
+      }
+
+      .message .who {
+        color: var(--faint);
+        font-size: 10px;
+        letter-spacing: 0.04em;
+        text-transform: uppercase;
+      }
+
+      .message .text {
+        margin-top: 4px;
+        color: var(--text);
+      }
+    </style>
+  </head>
+  <body>
+    <div class="terminal">
+      <div class="bar">
+        <span class="dots"><i></i><i></i><i></i></span>
+        opencode — acme/api
+      </div>
+      <div class="body">
+        <div class="prompt">&gt; _</div>
+        <div class="footer">
+          <span class="badge">● log: all</span>
+          <span>~/code/acme/api</span>
+          <span>main</span>
+          <span>build · claude-sonnet-4-5</span>
+        </div>
+
+        <div class="message">
+          <div class="who">assistant</div>
+          <div class="text">The callback reads <span style="color: var(--green)">?next=</span> after the session is created.</div>
+        </div>
+      </div>
+    </div>
+  </body>
+</html>

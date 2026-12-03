@@ -338,3 +338,17 @@
   flex-wrap: wrap;
   gap: 6px;
 }
+
+/* The session-header state chip. The host draws icons in currentColor, so the
+   state colour needs no extra wrapper. */
+.pl-status-chip svg {
+  color: var(--v2-text-text-muted);
+}
+
+.pl-status-chip.pl-status-recording svg {
+  color: var(--v2-state-fg-success);
+}
+
+.pl-status-chip.pl-status-paused svg {
+  color: var(--v2-state-fg-warning);
+}

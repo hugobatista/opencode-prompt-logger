@@ -83,6 +83,10 @@ to inspect the request that produced it.
   TUI, the switch in the desktop panel, or `/prompt-log-only`). The scope is
   runtime state stored on the server; the viewer still shows every session
   already on disk, and **Reset** returns to every session.
+- Shows the effective state outside the viewer: a record mark in the desktop
+  session header, a recording pill in the desktop titlebar, and a footer badge
+  in the TUI. The indicators follow the scope, so a session excluded by a
+  limited selection reads **paused**, not **off**.
 - Swallows write and retention failures: they are reported on stderr, shown as
   a warning in the viewer, and never break a model request.
 
@@ -99,7 +103,8 @@ In a session, run **`/prompt-log`** (or **Prompt log** in the command palette).
 The panel opens full screen and lists the newest records for that session.
 **`/prompt-log-only`** records only that session from the next request on; run
 it again to stop. The panel offers the same toggle in **Settings** and on
-`Shift+L`.
+`Shift+L`. While logging is on, the footer status bar shows the badge described
+in [Status indicators](#status-indicators).
 
 From **Home**, the palette's **Prompt log** opens the global page instead: all
 sessions, and the same settings and maintenance actions. **Prompt logger
@@ -163,11 +168,48 @@ and maintenance actions. Settings are edited here, not in `opencode.json(c)`.
 
 The palette commands are available without a session as well: **Prompt log**
 falls back to the settings page on Home, and **Prompt logger settings** always
-opens it. Logging can therefore be enabled before the first session starts.
+opens it. Logging can therefore be enabled before the first session starts. The
+session header and the titlebar show the effective state; see
+[Status indicators](#status-indicators).
 
 Add `opencode-prompt-logger` to `cli.json` only if the terminal runs against a
 remote server that cannot load the package's TUI part. The desktop GUI API is
 experimental in OpenCode; the package pins the SDK version it is built against.
+
+### Status indicators
+
+The logger exposes its state outside the panel, so it is clear whether a model
+request will be recorded.
+
+**Desktop.** The session-header **Prompt log** button carries the record mark:
+green and filled while this session is recorded, amber and half-filled when a
+limited scope excludes it, and hollow when logging is off. While logging is on
+for the routed session's server, a recording pill appears in the titlebar; click
+it to open the panel. The same record icon replaces the generic terminal icon in
+the session menu, the mobile switcher and the settings page.
+
+![Preview of the desktop status indicators](docs/status-indicators-desktop.png)
+
+*UI preview: the session-header record mark and the titlebar recording pill.*
+
+**Terminal.** The footer status bar carries a badge only while logging is on:
+
+| Badge           | Meaning                                                                  |
+| --------------- | ------------------------------------------------------------------------ |
+| `● log: all`    | Every session is recorded.                                               |
+| `● log: this`   | A limited scope records this session.                                    |
+| `● log: 2`      | Home: two sessions are selected.                                         |
+| `◐ log: paused` | Logging is on, but this session is excluded (or no session is selected).  |
+| no badge        | Logging is off.                                                          |
+
+![Preview of the terminal status badge](docs/status-indicators-tui.png)
+
+*UI preview: the footer badge while logging is on.*
+
+The badge and the desktop marks come from one resolver
+(`src/logging-indicator.ts`), so the two clients cannot disagree about the scope.
+They follow the server's `settingsChanged` event; a viewer opened after logging
+was configured reads the status once and does not poll.
 
 ### What the list shows
 
@@ -773,14 +815,17 @@ bun run demo        # generate a synthetic store for manual QA
 - `src/settings.ts` — the stored settings, defaults, sanitization and strict
   validation.
 - `src/session-scope.ts` — the per-session allowlist, its transitions and labels.
+- `src/logging-indicator.ts` — the shared state and label resolver behind the
+  TUI footer badge and the desktop record marks.
 - `src/runtime-state.ts` — the small TTL cache behind the settings and scope
   gates, with forced refreshes for the RPC handlers.
 - `src/index.ts` — the server plugin: hooks always registered and gated by the
   stored settings and session scope, the writer, the viewer RPC and the
   coalesced change event.
 - `src/tui.tsx` / `src/tui-panel/` — the TUI entry, session panel, keymap and
-  request view.
-- `src/gui.tsx` / `src/gui/` — the desktop panel, settings page and styles.
+  request view. `src/tui-status.tsx` owns the footer status badge.
+- `src/gui.tsx` / `src/gui/` — the desktop panel, settings page, stateful
+  session-header chip, titlebar pill and styles.
 - `src/view-model.ts` — formatting and request sections shared by both viewers,
   including the per-section preview and its expandable text.
 - `scripts/build.ts` — Bun builds the server, TUI and RPC entries into

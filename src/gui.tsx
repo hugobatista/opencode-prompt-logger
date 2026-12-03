@@ -7,14 +7,23 @@ import {
   SettingsPage,
   Slot,
   Style,
+  TitlebarItem,
   type Command as CommandItem,
   type MenuItem as MenuItemItem,
   type PanelTab,
 } from "@opencode/plugin/gui"
-import { LogHeaderButton } from "./gui/header"
+import { createRoot } from "solid-js"
+import { LogHeaderButton, type LogHeaderIcons } from "./gui/header"
 import { LogPanel } from "./gui/panel"
 import { LogSettings } from "./gui/settings"
+import { createLoggingState } from "./gui/logging-state"
+import { recordIcon } from "./gui/record-icon"
+import record from "./gui/icons/record.svg?raw"
+import recordOn from "./gui/icons/record-on.svg?raw"
+import recordPaused from "./gui/icons/record-paused.svg?raw"
+import recordOff from "./gui/icons/record-off.svg?raw"
 import css from "./gui/log.css?inline"
+import { loggingIndicator } from "./logging-indicator"
 import { promptLogApi } from "./rpc-client"
 import { scopeLabel } from "./session-scope"
 import { toggleSessionArmed } from "./session-scope-client"
@@ -27,8 +36,44 @@ import { errorMessage } from "./ui-support"
  * it; the settings page holds the stored settings, file health and maintenance.
  */
 export default Plugin.define({
+  icons: { record, recordOn, recordPaused, recordOff },
   setup(ctx) {
     ctx.add(Style, css)
+
+    const headerIcons: LogHeaderIcons = {
+      on: ctx.icons.recordOn,
+      paused: ctx.icons.recordPaused,
+      off: ctx.icons.recordOff,
+    }
+
+    // The titlebar is app-wide while settings live on a server. Follow the
+    // routed session's server, and hide the pill on Home rather than guess.
+    const disposeTitlebar = createRoot((dispose) => {
+      const logging = createLoggingState(() => {
+        const session = ctx.sessions.current()
+        if (session === undefined) return undefined
+        return { client: session.server.client, location: { directory: session.directory } }
+      })
+
+      ctx.add(TitlebarItem, () => {
+        const session = ctx.sessions.current()
+        const current = logging.state()
+        if (session === undefined || current === undefined) return undefined
+        const indicator = loggingIndicator(current)
+        if (indicator.tone === "off") return undefined
+        return {
+          id: "recording",
+          label: indicator.detail,
+          title: `Prompt logger · ${indicator.label}`,
+          icon: recordIcon(indicator.tone, headerIcons),
+          run: () => {
+            ctx.layout.open(`${ctx.id}:log`, session, { tab: "select" })
+          },
+        }
+      })
+
+      return dispose
+    })
 
     const logTab: PanelTab = {
       id: "log",
@@ -49,7 +94,7 @@ export default Plugin.define({
         },
         order: 55,
         kind: "tab",
-        icon: "terminal",
+        icon: ctx.icons.record,
         cached: true,
       },
       list: (input) => (input.open.includes("log") ? [logTab] : []),
@@ -63,7 +108,7 @@ export default Plugin.define({
         id: "log",
         title: "Prompt log",
         description: "Assembled prompt and request body",
-        icon: "terminal",
+        icon: ctx.icons.record,
         run: () => {
           const session = ctx.sessions.current()
           if (session === undefined) return
@@ -140,12 +185,12 @@ export default Plugin.define({
 
     ctx.add(Slot, {
       at: "session.header",
-      render: (input) => <LogHeaderButton session={input.session} />,
+      render: (input) => <LogHeaderButton input={input} icons={headerIcons} />,
     })
 
     ctx.add(SettingsPage, {
       id: "prompt-logger",
-      icon: "terminal",
+      icon: ctx.icons.record,
       get title() {
         return "Prompt logger"
       },
@@ -233,5 +278,7 @@ export default Plugin.define({
       },
       render: () => <LogSettings />,
     })
+
+    return () => disposeTitlebar()
   },
 })

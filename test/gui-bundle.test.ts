@@ -16,8 +16,7 @@ import { GlobalRegistrator } from "@happy-dom/global-registrator"
 const root = join(import.meta.dir, "..")
 const bundlePath = join(root, "dist", "gui-experimental.cjs")
 
-function element(tag: string, props: Record<string, unknown>): HTMLElement {
-  const node = document.createElement(tag)
+function element(tag: string, props: Record<string, unknown>): HTMLElement {  const node = document.createElement(tag)
   const read = (value: unknown): unknown => (typeof value === "function" ? (value as () => unknown)() : value)
   const append = (value: unknown): void => {
     const resolved = read(value)
@@ -36,6 +35,14 @@ function element(tag: string, props: Record<string, unknown>): HTMLElement {
   append(props.description)
   append(props.children)
   return node
+}
+
+async function waitFor(check: () => boolean, timeoutMs = 1000): Promise<void> {
+  const started = Date.now()
+  while (!check()) {
+    if (Date.now() - started > timeoutMs) throw new Error("timed out waiting for the render")
+    await new Promise((resolve) => setTimeout(resolve, 5))
+  }
 }
 
 if (existsSync(bundlePath)) {
@@ -66,7 +73,7 @@ if (existsSync(bundlePath)) {
       GlobalRegistrator.unregister()
     })
 
-    test("evaluates to a Plugin.define with a setup", async () => {
+    function loadPlugin(): { setup?: (ctx: unknown) => (() => void) | void } | undefined {
       const code = readFileSync(bundlePath, "utf8")
       const module = { exports: {} as Record<string, unknown> }
       new Function("require", "module", "exports", code)(
@@ -77,26 +84,65 @@ if (existsSync(bundlePath)) {
         module,
         module.exports,
       )
-      const plugin = module.exports.default as { setup?: (ctx: unknown) => void } | undefined
-      expect(plugin).toBeDefined()
-      expect(typeof plugin?.setup).toBe("function")
+      return module.exports.default as { setup?: (ctx: unknown) => (() => void) | void } | undefined
+    }
 
+    function resolveItems(
+      contributions: Array<{ kind: unknown; item: unknown }>,
+    ): Array<Record<string, unknown>> {
+      return contributions
+        .map((entry) =>
+          typeof entry.item === "function"
+            ? (entry.item as () => Record<string, unknown>)()
+            : (entry.item as Record<string, unknown>),
+        )
+        .filter((item): item is Record<string, unknown> => item !== undefined)
+    }
+
+    function setupPlugin(options: {
+      readonly sessions?: { current: () => unknown }
+      readonly layout?: { open: (...args: unknown[]) => void; settings: () => void }
+      readonly id?: string
+    } = {}): {
+      readonly plugin: { setup?: (ctx: unknown) => (() => void) | void } | undefined
+      contributions: Array<{ kind: unknown; item: unknown }>
+      cleanup?: () => void
+    } {
+      const plugin = loadPlugin()
       const contributions: Array<{ kind: unknown; item: unknown }> = []
-      const ctx = {
+      const cleanup = plugin?.setup?.({
+        id: options.id ?? "prompt-logger",
         add: (kind: unknown, item: unknown) => {
           contributions.push({ kind, item })
           return () => {}
         },
-        sessions: { current: () => undefined },
-        layout: { open: () => {}, settings: () => {} },
+        icons: {
+          record: "record",
+          recordOn: "record-on",
+          recordPaused: "record-paused",
+          recordOff: "record-off",
+        },
+        sessions: options.sessions ?? { current: () => undefined },
+        layout: options.layout ?? { open: () => {}, settings: () => {} },
         toast: { show: () => {} },
-      }
-      plugin?.setup?.(ctx)
-      expect(contributions).toHaveLength(8)
+      })
+      return { plugin, contributions, ...(cleanup === undefined ? {} : { cleanup }) }
+    }
 
-      const items = contributions.map((entry) =>
-        typeof entry.item === "function" ? (entry.item as () => Record<string, unknown>)() : (entry.item as Record<string, unknown>),
-      )
+    test("evaluates to a Plugin.define with a setup", async () => {
+      const { plugin, contributions } = setupPlugin()
+      expect(plugin).toBeDefined()
+      expect(typeof plugin?.setup).toBe("function")
+      expect(Object.keys((plugin as { icons?: Record<string, string> }).icons ?? {}).sort()).toEqual([
+        "record",
+        "recordOff",
+        "recordOn",
+        "recordPaused",
+      ])
+
+      expect(contributions).toHaveLength(9)
+
+      const items = resolveItems(contributions)
       const panel = items.find((item) => item.region === "side") as
         | { list: (input: { open: string[] }) => unknown[] }
         | undefined
@@ -117,31 +163,100 @@ if (existsSync(bundlePath)) {
       expect(typeof contributions[0]?.item).toBe("string")
     })
 
-    test("renders the settings page without an empty Select", async () => {
-      const code = readFileSync(bundlePath, "utf8")
-      const module = { exports: {} as Record<string, unknown> }
-      new Function("require", "module", "exports", code)(
-        (name: string) => {
-          if (!(name in modules)) throw new Error(`the GUI bundle requires an unexpected module: ${name}`)
-          return modules[name]
+    test("shows the titlebar pill for the routed session's server", async () => {
+      const status = {
+        settings: { enabled: true },
+        sessionScope: { mode: "all", sessions: [], max: 50 },
+      }
+      const client = {
+        rpc: () => ({
+          status: async () => status,
+          events: { on: () => () => {} },
+        }),
+      }
+      const session = { id: "ses_1", directory: "/tmp/acme", server: { id: "srv_1", client } }
+      let opened: unknown
+      const { contributions, cleanup } = setupPlugin({
+        sessions: { current: () => session },
+        layout: {
+          open: (...args: unknown[]) => {
+            opened = args
+          },
+          settings: () => {},
         },
-        module,
-        module.exports,
-      )
-      const plugin = module.exports.default as { setup?: (ctx: unknown) => void } | undefined
-      const contributions: Array<{ kind: unknown; item: unknown }> = []
-      plugin?.setup?.({
-        add: (kind: unknown, item: unknown) => {
-          contributions.push({ kind, item })
-          return () => {}
-        },
-        sessions: { current: () => undefined },
-        layout: { open: () => {}, settings: () => {} },
-        toast: { show: () => {} },
       })
-      const items = contributions.map((entry) =>
-        typeof entry.item === "function" ? (entry.item as () => Record<string, unknown>)() : (entry.item as Record<string, unknown>),
+
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      const items = resolveItems(contributions)
+      const pill = items.find((item) => item.id === "recording") as
+        | { readonly icon: string; run: () => void }
+        | undefined
+      expect(pill).toBeDefined()
+      expect(pill?.icon).toBe("record-on")
+      pill?.run()
+      expect(opened).toEqual(["prompt-logger:log", session, { tab: "select" }])
+      cleanup?.()
+    })
+
+    test("renders the session header chip with the effective state", async () => {
+      const status = {
+        settings: { enabled: true },
+        sessionScope: { mode: "all", sessions: [], max: 50 },
+      }
+      const client = {
+        rpc: () => ({
+          status: async () => status,
+          events: { on: () => () => {} },
+        }),
+      }
+      const session = { id: "ses_1", directory: "/tmp/acme", server: { id: "srv_1", client } }
+      const { contributions, cleanup } = setupPlugin({ sessions: { current: () => session } })
+
+      const header = contributions.find(
+        (entry) => (entry.item as { at?: string } | undefined)?.at === "session.header",
+      )?.item as { render: (input: Record<string, unknown>) => unknown } | undefined
+      expect(header).toBeDefined()
+
+      const solid = modules["solid-js"] as typeof import("solid-js")
+      const button = (props: Record<string, unknown>) => {
+        const node = element("button", props)
+        solid.createEffect(() => {
+          node.className = typeof props.class === "string" ? props.class : ""
+        })
+        return node
+      }
+      const container = document.createElement("div")
+      document.body.append(container)
+      const dispose = webClient.render(
+        () =>
+          solid.createComponent(PluginContext.Provider, {
+            value: {
+              id: "prompt-logger",
+              ui: {
+                Tooltip: (props: Record<string, unknown>) => element("span", props),
+                Button: button,
+                IconButton: button,
+              },
+              layout: { open: () => {} },
+            },
+            get children() {
+              return header?.render({ session, compact: false, active: true, screen: undefined }) as any
+            },
+          }),
+        container,
       )
+      await waitFor(() => (container.querySelector("button")?.className ?? "").includes("pl-status-recording"))
+      const chip = container.querySelector("button") as HTMLButtonElement | null
+      expect(chip?.textContent).toContain("Prompt log")
+      expect(chip?.className).toContain("pl-status-recording")
+      dispose()
+      cleanup?.()
+      container.remove()
+    })
+
+    test("renders the settings page without an empty Select", async () => {
+      const { contributions } = setupPlugin()
+      const items = resolveItems(contributions)
       const settings = items.find((item) => item.id === "prompt-logger") as
         | { render?: (input: { target?: string }) => unknown }
         | undefined
