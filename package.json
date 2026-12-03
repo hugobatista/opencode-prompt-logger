@@ -1,6 +1,6 @@
 {
   "name": "opencode-prompt-logger",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "OpenCode plugin: logs assembled prompts and, optionally, raw model request bodies in a deduplicated per-session store, with a TUI and desktop viewer, runtime settings and retention.",
   "type": "module",
   "license": "MIT",
