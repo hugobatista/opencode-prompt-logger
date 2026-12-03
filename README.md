@@ -137,10 +137,11 @@ button, the **+** menu, the command palette, and a **Prompt logger** settings
 page. Install the package in `opencode.json(c)`; the desktop app reads its GUI
 from that server. The side tab is session-scoped by default and has the same
 scope/type/filter controls, a live toggle, a request view with **Copy JSON**,
-**Reveal store**, **Reveal request** and **Reveal body**, and the confirmed
-delete actions. A truncated section shows a **Show more** button; the expanded
-text is computed only when clicked, revealed in 4 MB chunks, and rendered as
-plain text above 200k characters so the initial view stays responsive. The
+**Reveal request** and **Reveal body**, and the confirmed delete actions; the
+list footer has **Reveal store**. A truncated section shows a **Show more**
+button; the expanded text is computed only when clicked, revealed in 4 MB
+chunks, and rendered as plain text above 200k characters so the initial view
+stays responsive. The
 section controls stay in sticky bars at the top and bottom, so **Show less** is
 always reachable; the chevron on the left collapses the whole section so the
 other sections are visible. When the 2 MB read budget cut the request,

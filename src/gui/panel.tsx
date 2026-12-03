@@ -407,8 +407,12 @@ export function LogPanel(props: Props) {
     await ctx.system.copy(path)
   }
 
+  function requestPath(): string | undefined {
+    return currentDetail()?.paths?.requests
+  }
+
   function revealRequest(): void {
-    void reveal(currentDetail()?.paths?.requests ?? status.latest?.store.path)
+    void reveal(requestPath())
   }
 
   function revealBody(): void {
@@ -622,30 +626,32 @@ export function LogPanel(props: Props) {
             onToggle={toggleSection}
             onCollapse={toggleCollapse}
           />
-          <div data-slot="pl-footer">
-            <ctx.ui.Button size="small" variant="neutral" disabled={currentDetail() === undefined} onClick={() => void copyRecord()}>
-              Copy JSON
+        </div>
+        <div data-slot="pl-footer">
+          <ctx.ui.Button size="small" variant="neutral" disabled={currentDetail() === undefined} onClick={() => void copyRecord()}>
+            Copy JSON
+          </ctx.ui.Button>
+          <Show when={currentDetail()?.moreAvailable === true}>
+            <ctx.ui.Button size="small" variant="neutral" busy={detail.loading} onClick={loadComplete}>
+              Load complete entry
             </ctx.ui.Button>
-            <Show when={currentDetail()?.moreAvailable === true}>
-              <ctx.ui.Button size="small" variant="neutral" busy={detail.loading} onClick={loadComplete}>
-                Load complete entry
-              </ctx.ui.Button>
-            </Show>
-            <ctx.ui.Button size="small" variant="ghost" onClick={() => void revealRequest()}>
-              Reveal request
+          </Show>
+          <ctx.ui.Button
+            size="small"
+            variant="ghost"
+            disabled={requestPath() === undefined}
+            onClick={() => void revealRequest()}
+          >
+            Reveal request
+          </ctx.ui.Button>
+          <Show when={currentDetail()?.paths?.body !== undefined}>
+            <ctx.ui.Button size="small" variant="ghost" onClick={() => void revealBody()}>
+              Reveal body
             </ctx.ui.Button>
-            <Show when={currentDetail()?.paths?.body !== undefined}>
-              <ctx.ui.Button size="small" variant="ghost" onClick={() => void revealBody()}>
-                Reveal body
-              </ctx.ui.Button>
-            </Show>
-            <ctx.ui.Button size="small" variant="ghost" onClick={() => void reveal(status.latest?.store.path)}>
-              Reveal store
-            </ctx.ui.Button>
-            <ctx.ui.Button size="small" variant="ghost" onClick={refresh}>
-              Refresh
-            </ctx.ui.Button>
-          </div>
+          </Show>
+          <ctx.ui.Button size="small" variant="ghost" onClick={refresh}>
+            Refresh
+          </ctx.ui.Button>
         </div>
       </Show>
     </div>
