@@ -12,7 +12,7 @@ function JsonPre(props: { readonly text: string }) {
   const tokens = createMemo(() => tokenizeJson(props.text))
   return (
     <pre data-slot="pl-pre" data-language="json">
-      <For each={tokens()}>{(token) => <span data-token={token.kind}>{token.text}</span>}</For>
+      <For each={tokens()}>{(token) => <span data-kind={token.kind}>{token.text}</span>}</For>
     </pre>
   )
 }
@@ -30,9 +30,9 @@ function KeyValuePre(props: { readonly text: string }) {
                 line
               ) : (
                 <>
-                  <span data-token="key">{parts.key}</span>
-                  <span data-token="punctuation">:</span>
-                  <span data-token="value">{parts.value}</span>
+                  <span data-kind="key">{parts.key}</span>
+                  <span data-kind="punctuation">:</span>
+                  <span data-kind="value">{parts.value}</span>
                 </>
               )}
               {index() < lines().length - 1 ? "\n" : ""}
