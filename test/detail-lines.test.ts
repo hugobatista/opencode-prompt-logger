@@ -13,9 +13,9 @@ describe("detail line formatting", () => {
     expect(lines[0]?.tone).toBe("metadata")
     expect(lines[0]?.bold).toBe(true)
     expect(lines[1]?.segments).toEqual([
-      { text: "type", token: "key" },
-      { text: ":", token: "punctuation" },
-      { text: " assembled", token: "value" },
+      { text: "type", kind: "key" },
+      { text: ":", kind: "punctuation" },
+      { text: " assembled", kind: "value" },
     ])
     expect(lines[3]?.segments[0]?.text).toBe("== System prompt ==")
   })
@@ -27,9 +27,9 @@ describe("detail line formatting", () => {
     const lines = detailLinesForSections(sections)
     const text = lines.map((line) => line.segments.map((segment) => segment.text).join("")).join("\n")
     expect(text).toContain('"key": "value"')
-    expect(lines.some((line) => line.segments.some((segment) => segment.token === "key"))).toBe(true)
-    expect(lines.some((line) => line.segments.some((segment) => segment.token === "string"))).toBe(true)
-    expect(lines.some((line) => line.segments.some((segment) => segment.token === "number"))).toBe(true)
+    expect(lines.some((line) => line.segments.some((segment) => segment.kind === "key"))).toBe(true)
+    expect(lines.some((line) => line.segments.some((segment) => segment.kind === "string"))).toBe(true)
+    expect(lines.some((line) => line.segments.some((segment) => segment.kind === "number"))).toBe(true)
   })
 
   test("marks an unavailable body as a warning", () => {

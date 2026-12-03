@@ -105,7 +105,7 @@ export function DetailPane(props: {
             <text fg={lineColor} attributes={line.bold === true ? TextAttributes.BOLD : undefined}>
               <For each={line.segments}>
                 {(segment) => (
-                  <span {...({ fg: tokenColor(props.ctx, segment.token, lineColor) } as {})}>{segment.text}</span>
+                  <span {...({ fg: tokenColor(props.ctx, segment.kind, lineColor) } as {})}>{segment.text}</span>
                 )}
               </For>
             </text>

@@ -10,7 +10,7 @@ export type DetailToken = JsonTokenKind | "key" | "value"
 
 export type DetailSegment = {
   readonly text: string
-  readonly token?: DetailToken
+  readonly kind?: DetailToken
 }
 
 export type DetailLine = {
@@ -19,8 +19,8 @@ export type DetailLine = {
   readonly bold?: boolean
 }
 
-function textLine(text: string, token?: DetailToken): DetailLine {
-  return { segments: [{ text, ...(token === undefined ? {} : { token }) }] }
+function textLine(text: string, kind?: DetailToken): DetailLine {
+  return { segments: [{ text, ...(kind === undefined ? {} : { kind }) }] }
 }
 
 function jsonLines(text: string): DetailLine[] {
@@ -37,7 +37,7 @@ function jsonLines(text: string): DetailLine[] {
       if (index > 0) flush()
       const part = parts[index] ?? ""
       if (part !== "") {
-        segments.push({ text: part, ...(token.kind === "plain" ? {} : { token: token.kind }) })
+        segments.push({ text: part, ...(token.kind === "plain" ? {} : { kind: token.kind }) })
       }
     }
   }
@@ -51,9 +51,9 @@ function keyValueLines(text: string): DetailLine[] {
     if (parts === null) return textLine(line)
     return {
       segments: [
-        { text: parts.key, token: "key" },
-        { text: ":", token: "punctuation" },
-        { text: parts.value, token: "value" },
+        { text: parts.key, kind: "key" },
+        { text: ":", kind: "punctuation" },
+        { text: parts.value, kind: "value" },
       ],
     }
   })
