@@ -2,11 +2,13 @@ import { describe, expect, test } from "bun:test"
 import {
   entryLine,
   entryTitle,
+  expandAllSections,
   fitText,
   formatBytes,
   formatTime,
   mergeSummaries,
   modelLabel,
+  PREVIEW_LIMIT,
   sectionsFor,
   splitKeyValueLine,
   summaryKey,
@@ -15,7 +17,8 @@ import {
 import type { LogSummary } from "../src/log/types"
 
 const entry: LogSummary = {
-  offset: 0,
+  key: "v2:session:1",
+  cursor: "2026-12-01T10:03:04.000Z|1",
   bytes: 2048,
   at: "2026-12-01T10:03:04.000Z",
   type: "assembled",
@@ -54,18 +57,10 @@ describe("view-model formatting", () => {
     expect(entryTitle({ ...entry, messages: 3, hasBody: true })).toContain("3 messages · HTTP body")
   })
 
-  test("keeps v1 merge semantics when the file rotates", () => {
-    const older = { ...entry, offset: 10 }
-    const newer = { ...entry, offset: 20 }
-    expect(mergeSummaries([newer], [older])).toEqual([older])
-    expect(mergeSummaries([older], [newer])[0]?.offset).toBe(20)
-    expect(mergeSummaries([older], [older])).toHaveLength(1)
-  })
-
-  test("deduplicates and orders v2 rows by cursor", () => {
-    const first = { ...entry, offset: 0, key: "v2:a:1", cursor: "2026-12-01T10:00:00.000Z|1" }
-    const second = { ...entry, offset: 0, key: "v2:a:2", cursor: "2026-12-01T10:01:00.000Z|2" }
-    const third = { ...entry, offset: 0, key: "v2:a:3", cursor: "2026-12-01T10:02:00.000Z|3" }
+  test("deduplicates and orders rows by cursor", () => {
+    const first = { ...entry, key: "v2:a:1", cursor: "2026-12-01T10:00:00.000Z|1" }
+    const second = { ...entry, key: "v2:a:2", cursor: "2026-12-01T10:01:00.000Z|2" }
+    const third = { ...entry, key: "v2:a:3", cursor: "2026-12-01T10:02:00.000Z|3" }
     expect(summaryKey(first)).toBe("v2:a:1")
     expect(mergeSummaries([second, first], [third, second]).map(summaryKey)).toEqual([
       "v2:a:3",
@@ -193,6 +188,56 @@ describe("sectionsFor", () => {
     const system = sections.find((section) => section.title.startsWith("System prompt"))
     expect(system?.text).toContain("[truncated]")
     expect(system?.text.length).toBeLessThan(200)
+    expect(system?.truncated).toBe(true)
+    expect(system?.expand).toBeUndefined()
+  })
+
+  test("keeps the expanded text when the viewer asks for it", () => {
+    const sections = sectionsFor(
+      { type: "assembled", system: [{ type: "text", text: "x".repeat(1000) }] },
+      100,
+      { full: true },
+    )
+    const system = sections.find((section) => section.title.startsWith("System prompt"))
+    expect(system?.truncated).toBe(true)
+    const expanded = system?.expand?.()
+    expect(expanded?.length).toBe(1000)
+    expect(expanded).not.toContain("[truncated]")
+  })
+
+  test("offers expansion for a truncated tools list", () => {
+    const tools = Array.from({ length: 500 }, (_, index) => `tool-${index}-${"x".repeat(100)}`)
+    const sections = sectionsFor({ type: "assembled", system: [], messages: [], tools }, 100, { full: true })
+    const section = sections.find((item) => item.title.startsWith("Tools"))
+    expect(section?.truncated).toBe(true)
+    expect(section?.expand?.().length).toBeGreaterThan(100)
+  })
+
+  test("expands every section that has an expand callback", () => {
+    const sections = [
+      { title: "one", text: "one", expand: () => "full one" },
+      { title: "two", text: "two" },
+      { title: "three", text: "three", expand: () => "full three" },
+    ]
+    const result = expandAllSections(sections)
+    expect([...result.expanded]).toEqual([0, 2])
+    expect(result.texts).toEqual({ 0: "full one", 2: "full three" })
+  })
+
+  test("keeps a large raw messages preview formatted and coloured", () => {
+    const messages = Array.from({ length: 300 }, (_, index) => ({
+      role: index % 2 === 0 ? "user" : "assistant",
+      content: `${index}: ${"x".repeat(1024)}`,
+    }))
+    const sections = sectionsFor(
+      { type: "assembled", system: [], messages, tools: [] },
+      PREVIEW_LIMIT,
+      { full: true },
+    )
+    const raw = sections.find((section) => section.title.startsWith("Messages (raw preview)"))
+    expect(raw?.language).toBe("json")
+    expect(raw?.text.startsWith("[\n")).toBe(true)
+    expect(raw?.expand?.().length).toBeGreaterThan(256 * 1024)
   })
 
   test("handles an unknown record and a non-object", () => {

@@ -3,14 +3,14 @@ import { homedir } from "node:os"
 import { dirname, isAbsolute, join, resolve } from "node:path"
 
 /**
- * The log lives in its own directory, never directly in the shared `opencode`
+ * The store lives in its own directory, never directly in the shared `opencode`
  * tree. That lets the plugin keep the directory private (`0700`) without
  * touching a directory OpenCode and every other plugin also write to.
  *
- * - Windows: `%LOCALAPPDATA%\opencode\prompt-logger\prompts.ndjson`
- * - macOS: `~/Library/Application Support/opencode/prompt-logger/prompts.ndjson`
- * - Linux/other: `$XDG_STATE_HOME/opencode/prompt-logger/prompts.ndjson`,
- *   falling back to `~/.local/state/opencode/prompt-logger/prompts.ndjson`
+ * - Windows: `%LOCALAPPDATA%\opencode\prompt-logger`
+ * - macOS: `~/Library/Application Support/opencode/prompt-logger`
+ * - Linux/other: `$XDG_STATE_HOME/opencode/prompt-logger`,
+ *   falling back to `~/.local/state/opencode/prompt-logger`
  *
  * Pure by design so every OS can be asserted from any machine.
  */
@@ -28,14 +28,6 @@ export function defaultDir(
   return join(env.XDG_STATE_HOME ?? join(homedir(), ".local", "state"), name)
 }
 
-/** NDJSON destination used when no `file` option is configured. */
-export function defaultFile(
-  env: Record<string, string | undefined> = process.env,
-  platform: string = process.platform,
-): string {
-  return join(defaultDir(env, platform), "prompts.ndjson")
-}
-
 /** Expand a leading `~` or `~/` the way every shell does. */
 export function expandHome(path: string, home: string = homedir()): string {
   if (path === "~") return home
@@ -44,22 +36,10 @@ export function expandHome(path: string, home: string = homedir()): string {
 }
 
 /**
- * Resolve the effective log path. A configured path may be absolute, start
+ * Resolve the effective store root. A configured path may be absolute, start
  * with `~`, or be relative to the project location. The result is always an
- * absolute path, so the writer, the reader and the UI act on the same file.
+ * absolute path, so the writer, the reader and the UI act on the same store.
  */
-export function resolveLogFile(
-  configured: string | undefined,
-  base?: string,
-  env: Record<string, string | undefined> = process.env,
-  platform: string = process.platform,
-): string {
-  if (configured === undefined || configured === "") return resolve(defaultFile(env, platform))
-  const expanded = expandHome(configured)
-  return isAbsolute(expanded) ? resolve(expanded) : resolve(base ?? process.cwd(), expanded)
-}
-
-/** Resolve the v2 log directory the same way a v1 file path is resolved. */
 export function resolveLogDirectory(
   configured: string | undefined,
   base?: string,
@@ -71,39 +51,11 @@ export function resolveLogDirectory(
   return isAbsolute(expanded) ? resolve(expanded) : resolve(base ?? process.cwd(), expanded)
 }
 
-/** Whether `dir` is the plugin's own default directory. */
-export function isDefaultDir(
-  dir: string,
-  env: Record<string, string | undefined> = process.env,
-  platform: string = process.platform,
-): boolean {
-  const actual = resolve(dir)
-  const expected = resolve(defaultDir(env, platform))
-  return platform === "win32" ? actual.toLowerCase() === expected.toLowerCase() : actual === expected
-}
-
-/**
- * A configured path must not be a directory, a device or a FIFO: appending or
- * truncating would fail obscurely, or block. Symlinks to a regular file are
- * followed because moving the state directory to another disk is legitimate.
- * A missing file is fine - the writer creates it.
- */
-export function ensureRegularFile(path: string): void {
-  let stats
-  try {
-    stats = statSync(path)
-  } catch {
-    return
-  }
-  if (!stats.isFile()) throw new Error(`not a regular file: ${path}`)
-}
-
 const POSIX = process.platform !== "win32"
 
 /**
- * Keep the plugin's own directory private. It is called only for the default
- * directory: a user-chosen parent directory (a shared temp directory, a log
- * volume) is not ours to chmod.
+ * Keep the plugin's own directory private. A configured root is not ours to
+ * chmod, but the per-session directories created inside it are.
  */
 export function hardenDirectory(dir: string): void {
   if (!POSIX) return
@@ -114,7 +66,7 @@ export function hardenDirectory(dir: string): void {
   }
 }
 
-/** The log carries unredacted prompts, so it is owner-only on POSIX. */
+/** The store carries unredacted prompts, so every file is owner-only on POSIX. */
 export function hardenFile(file: string): void {
   if (!POSIX) return
   try {
@@ -124,25 +76,19 @@ export function hardenFile(file: string): void {
   }
 }
 
-export type PathWarning =
-  | "file-permissions"
-  | "directory-permissions"
-  | "symlink"
-  | "not-regular"
-
 export type PathState = {
   readonly exists: boolean
   readonly regular: boolean
   readonly symlink: boolean
   readonly mode: number | null
   readonly directoryMode: number | null
-  readonly warnings: readonly PathWarning[]
 }
 
 /**
- * What the UI needs to warn about: a log readable by other users, a directory
- * others can write to, or a path that is not a regular file. It never changes
- * anything.
+ * The filesystem facts the UI needs: whether the path exists, its mode and
+ * whether it is a symlink. It never changes anything. The store-specific
+ * warnings are built by the v2 status, because they depend on it being a
+ * directory rather than a file.
  */
 export function inspectPath(file: string): PathState {
   let stats
@@ -155,7 +101,6 @@ export function inspectPath(file: string): PathState {
       symlink: false,
       mode: null,
       directoryMode: null,
-      warnings: [],
     }
   }
 
@@ -163,7 +108,7 @@ export function inspectPath(file: string): PathState {
   try {
     symlink = lstatSync(file).isSymbolicLink()
   } catch {
-    // The file disappeared between stat and lstat: report what stat saw.
+    // The path disappeared between stat and lstat: report what stat saw.
   }
 
   let directoryMode: number | null = null
@@ -173,21 +118,11 @@ export function inspectPath(file: string): PathState {
     // The parent is gone: no mode to judge.
   }
 
-  const mode = stats.mode & 0o777
-  const warnings: PathWarning[] = []
-  if (!stats.isFile()) warnings.push("not-regular")
-  if (POSIX) {
-    if ((mode & 0o077) !== 0) warnings.push("file-permissions")
-    if (directoryMode !== null && (directoryMode & 0o022) !== 0) warnings.push("directory-permissions")
-  }
-  if (symlink) warnings.push("symlink")
-
   return {
     exists: true,
     regular: stats.isFile(),
     symlink,
-    mode,
+    mode: stats.mode & 0o777,
     directoryMode,
-    warnings,
   }
 }

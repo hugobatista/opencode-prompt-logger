@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { sanitizeTerminal } from "../src/log/sanitize"
+import { sanitizeTerminal, sanitizeTerminalInfo } from "../src/log/sanitize"
 
 describe("sanitizeTerminal", () => {
   test("strips colour and cursor sequences", () => {
@@ -42,6 +42,13 @@ describe("sanitizeTerminal", () => {
     const text = sanitizeTerminal("x".repeat(100), 10)
     expect(text.startsWith("x".repeat(10))).toBe(true)
     expect(text).toContain("[truncated]")
+  })
+
+  test("reports whether the preview was cut", () => {
+    expect(sanitizeTerminalInfo("short", 10)).toEqual({ text: "short", truncated: false })
+    const cut = sanitizeTerminalInfo("x".repeat(100), 10)
+    expect(cut.truncated).toBe(true)
+    expect(cut.text).toContain("[truncated]")
   })
 
   test("never cuts a surrogate pair at the limit", () => {

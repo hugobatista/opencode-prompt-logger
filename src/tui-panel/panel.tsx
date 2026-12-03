@@ -3,25 +3,44 @@ import { TextAttributes, type RGBA } from "@opentui/core"
 import type { Context } from "@opencode/plugin/tui/context"
 import { For, Show, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js"
 import type { LogSummary } from "../log/types"
+import { MAX_FULL_RECORD_BYTES } from "../log/limits"
 import { promptLogApi } from "../rpc-client"
+import { errorMessage, warningLabel } from "../ui-support"
 import { CONTRACT_VERSION, type ListResponse, type StatusResponse } from "../rpc"
 import type { SettingsOverrides } from "../settings"
-import { detailLinesForSections, type DetailToken } from "../detail-lines"
-import { DETAIL_PAGE, PREVIEW_LIMIT, displayText, entryLine, entryTitle, fitText, formatBytes, mergeSummaries, sectionsFor, summaryKey, type Section, type SectionTone } from "../view-model"
+import { detailLinesForSections } from "../detail-lines"
+import { DetailPane, type Detail, type DetailData } from "./detail"
+import {
+  DETAIL_PAGE,
+  PREVIEW_LIMIT,
+  displayText,
+  entryLine,
+  fitText,
+  formatBytes,
+  mergeSummaries,
+  sectionsFor,
+  summaryKey,
+  type Section,
+} from "../view-model"
 
 type Scroller = { scrollChildIntoView?: ((id: string) => void) | undefined }
-type Detail = { readonly entry: LogSummary; readonly sections: readonly Section[] }
 type ListMode = "reset" | "refresh" | "more"
-type Source = "current" | "backup"
 type Scope = "session" | "all"
 type TypeFilter = "all" | "assembled" | "http"
 
-const ROTATE_PRESETS: readonly { title: string; value: number | false }[] = [
+/** Expanded sections stay bounded so the line tokenizer cannot freeze the TUI. */
+const TUI_SECTION_LIMIT = 256 * 1024
+
+const BUDGET_PRESETS: readonly { title: string; value: number | false }[] = [
   { title: "64 MB", value: 64 * 1024 * 1024 },
   { title: "256 MB", value: 256 * 1024 * 1024 },
   { title: "1 GB", value: 1024 * 1024 * 1024 },
-  { title: "Never rotate", value: false },
+  { title: "No budget", value: false },
 ]
+
+function budgetLabel(value: number): string {
+  return value === 0 ? "no budget" : formatBytes(value)
+}
 
 /**
  * The prompt log viewer, shared by the session panel and the global page.
@@ -46,7 +65,6 @@ export function LogView(props: {
   const [status, setStatus] = createSignal<StatusResponse>()
   const [entries, setEntries] = createSignal<readonly LogSummary[]>([])
   const [cursor, setCursor] = createSignal(0)
-  const [source, setSource] = createSignal<Source>("current")
   const [scope, setScope] = createSignal<Scope>(
     props.initialScope ?? (props.sessionID === undefined ? "all" : "session"),
   )
@@ -54,11 +72,11 @@ export function LogView(props: {
   const [filter, setFilter] = createSignal("")
   const [live, setLive] = createSignal(true)
   const [loading, setLoading] = createSignal(false)
-  const [indexing, setIndexing] = createSignal(false)
   const [hasMore, setHasMore] = createSignal(false)
   const [error, setError] = createSignal<string>()
   const [help, setHelp] = createSignal(false)
-  const [detail, setDetail] = createSignal<Detail>()
+  const [detailData, setDetailData] = createSignal<DetailData>()
+  const [expanded, setExpanded] = createSignal(false)
   const [detailLoading, setDetailLoading] = createSignal(false)
   const [detailOffset, setDetailOffset] = createSignal(0)
 
@@ -75,12 +93,6 @@ export function LogView(props: {
   let lastSearchKey = ""
   let lastSearchAt = 0
 
-  function errorMessage(cause: unknown): string {
-    if (cause instanceof Error) return cause.message
-    if (cause !== null && typeof cause === "object" && "message" in cause) return String((cause as { message: unknown }).message)
-    return "the prompt logger rpc is unavailable"
-  }
-
   function isAbort(cause: unknown): boolean {
     return cause !== null && typeof cause === "object" && "name" in cause && (cause as { name?: string }).name === "AbortError"
   }
@@ -89,20 +101,14 @@ export function LogView(props: {
     props.ctx.ui.toast.show({ message: displayText(message, 600), variant })
   }
 
-  function listInput(before?: number, cursor?: string) {
+  function listInput(cursorValue?: string) {
     return {
-      source: source(),
       ...(scope() === "session" && props.sessionID !== undefined ? { sessionID: props.sessionID } : {}),
       ...(type() === "all" ? {} : { type: type() }),
       ...(filter().trim() === "" ? {} : { query: filter().trim() }),
       limit: 50,
-      ...(before === undefined ? {} : { before }),
-      ...(cursor === undefined ? {} : { cursor }),
+      ...(cursorValue === undefined ? {} : { cursor: cursorValue }),
     }
-  }
-
-  function isV2(): boolean {
-    return status()?.format === "v2"
   }
 
   async function refreshStatus(): Promise<void> {
@@ -131,14 +137,13 @@ export function LogView(props: {
           setHasMore(false)
           return
         }
-        const searchKey = `${query}\u0000${source()}\u0000${scope()}\u0000${props.sessionID ?? ""}\u0000${type()}`
+        const searchKey = `${query}\u0000${scope()}\u0000${props.sessionID ?? ""}\u0000${type()}`
         // The live poll refreshes the normal list every two seconds. A content
         // search over the store is heavier: keep its result for a few seconds
         // unless the user explicitly refreshes or changes a filter.
         if (mode === "refresh" && searchKey === lastSearchKey && Date.now() - lastSearchAt < 5_000) return
         const result = await api().search(
           {
-            source: source(),
             ...(scope() === "session" && props.sessionID !== undefined ? { sessionID: props.sessionID } : {}),
             ...(type() === "all" ? {} : { type: type() }),
             query,
@@ -152,18 +157,17 @@ export function LogView(props: {
         lastSearchAt = Date.now()
         setEntries(result.matches.map((match) => match.entry))
         setHasMore(false)
-        setIndexing(false)
         setError(result.error ?? undefined)
         setCursor(0)
         return
       }
 
       const last = mode === "more" ? entries().at(-1) : undefined
-      const before = last?.cursor === undefined ? last?.offset : undefined
-      const cursor = last?.cursor
-      const result: ListResponse = await api().list(listInput(before, cursor), controller.signal)
+      const result: ListResponse = await api().list(
+        listInput(last?.cursor),
+        controller.signal,
+      )
       if (generation !== listGeneration) return
-      setIndexing(result.indexing)
       setError(result.error ?? undefined)
 
       if (mode === "reset") {
@@ -175,44 +179,17 @@ export function LogView(props: {
         const next = [...entries(), ...result.entries.filter((entry) => !known.has(summaryKey(entry)))]
         setEntries(next.slice(0, 200))
         setHasMore(result.hasMore && next.length < 200)
-      } else if (!result.indexing && result.records === 0 && result.entries.length === 0) {
-        // The log was truncated or rotated by another process: do not keep
-        // showing offsets that no longer exist.
+      } else if (result.records === 0 && result.entries.length === 0) {
+        // The store was deleted by another process: do not keep showing keys
+        // that no longer exist.
         setEntries([])
         setHasMore(false)
         setCursor(0)
       } else {
-        const current = entries()
-        const paged = result.entries[0]?.cursor !== undefined || current[0]?.cursor !== undefined
-        if (paged) {
-          const merged = mergeSummaries(current, result.entries)
-          setEntries(merged)
-          if (result.hasMore) setHasMore(true)
-          setCursor((value) => Math.min(value, Math.max(0, merged.length - 1)))
-        } else {
-          const currentNewest = current[0]?.offset ?? -1
-          const nextNewest = result.entries[0]?.offset ?? -1
-          const known = new Set(current.map((entry) => entry.offset))
-          const fresh = result.entries.filter((entry) => !known.has(entry.offset))
-          // A newer index that starts behind the current one belongs to a
-          // rotated or truncated file: replace instead of merging stale rows.
-          const merged =
-            nextNewest !== -1 && currentNewest !== -1 && nextNewest < currentNewest
-              ? [...result.entries]
-              : [...fresh, ...current].slice(0, 200)
-          setEntries(merged)
-          if (result.hasMore) setHasMore(true)
-          setCursor((value) => Math.min(value, Math.max(0, merged.length - 1)))
-        }
-      }
-      if (result.indexing) {
-        // Do not wait for the two-second live poll while the first page is
-        // still being indexed.
-        if (pollTimer !== undefined) {
-          clearTimeout(pollTimer)
-          pollTimer = undefined
-        }
-        schedulePoll(400)
+        const merged = mergeSummaries(entries(), result.entries)
+        setEntries(merged)
+        if (result.hasMore) setHasMore(true)
+        setCursor((value) => Math.min(value, Math.max(0, merged.length - 1)))
       }
     } catch (cause) {
       if (generation === listGeneration && !isAbort(cause)) setError(errorMessage(cause))
@@ -229,7 +206,7 @@ export function LogView(props: {
       void (async () => {
         await refreshStatus()
         await refreshList("refresh")
-        if (!disposed && (live() || indexing())) schedulePoll(indexing() ? 400 : 2000)
+        if (!disposed && live()) schedulePoll(2000)
       })()
     }, delay)
     ;(pollTimer as { unref?: () => void }).unref?.()
@@ -239,11 +216,11 @@ export function LogView(props: {
     try {
       unsubscribe = api().onChanged((event) => {
         const current = status()
-        if (current !== undefined && event.file !== current.file.path) return
-        if (event.reason === "rotate" || event.reason === "truncate") {
+        if (current !== undefined && event.store !== current.store.path) return
+        if (event.reason === "truncate") {
           setEntries([])
           setCursor(0)
-          setDetail(undefined)
+          setDetailData(undefined)
           setDetailOffset(0)
           void refreshStatus()
           void refreshList("reset")
@@ -284,9 +261,7 @@ export function LogView(props: {
     await refreshList("more")
   }
 
-  async function openDetail(): Promise<void> {
-    const entry = entries()[cursor()]
-    if (entry === undefined) return
+  async function readDetail(entry: LogSummary, full: boolean): Promise<void> {
     detailAbort?.abort()
     const controller = new AbortController()
     detailAbort = controller
@@ -294,33 +269,21 @@ export function LogView(props: {
     try {
       const result = await api().read(
         {
-          source: source(),
-          ...(entry.key === undefined ? {} : { key: entry.key }),
-          offset: entry.offset,
-          bytes: entry.bytes,
+          key: entry.key,
+          ...(full ? { maxBytes: MAX_FULL_RECORD_BYTES } : {}),
         },
         controller.signal,
       )
-      if (result.stale) {
-        toast("the log changed under the viewer; refreshing", "warning")
-        setDetail(undefined)
-        await refreshList("reset")
-        return
-      }
-      const sections =
-        result.record === null
-          ? [
-              {
-                title: result.truncated ? "Record (truncated)" : "Record",
-                text:
-                  result.raw ??
-                  (result.parseError ? "the line is not valid JSON" : "the record could not be read"),
-              },
-            ]
-          : sectionsFor(result.record, PREVIEW_LIMIT, {
-              httpEnabled: status()?.settings.http.value,
-            })
-      setDetail({ entry, sections })
+      setDetailData({
+        entry,
+        record: result.record,
+        truncated: result.truncated,
+        moreAvailable: result.moreAvailable,
+        fullBytes: result.fullBytes,
+        httpEnabled: status()?.settings.http.value,
+      })
+      // A full load should reveal more than the 16 KB preview straight away.
+      setExpanded(full)
       setDetailOffset(0)
     } catch (cause) {
       if (!isAbort(cause)) setError(errorMessage(cause))
@@ -329,8 +292,50 @@ export function LogView(props: {
     }
   }
 
+  async function openDetail(): Promise<void> {
+    const entry = entries()[cursor()]
+    if (entry === undefined) return
+    await readDetail(entry, false)
+  }
+
+  async function loadFullDetail(): Promise<void> {
+    const data = detailData()
+    if (data === undefined || data.moreAvailable !== true) return
+    await readDetail(data.entry, true)
+  }
+
+  function buildDetailSections(data: DetailData, full: boolean): readonly Section[] {
+    const limit = full ? TUI_SECTION_LIMIT : PREVIEW_LIMIT
+    if (data.record === null) {
+      return [
+        {
+          title: data.truncated ? "Record (truncated)" : "Record",
+          text: "the record could not be read",
+          tone: "warning",
+          language: "text",
+        },
+      ]
+    }
+    return sectionsFor(data.record, limit, { httpEnabled: data.httpEnabled })
+  }
+
+  const detail = createMemo<Detail | undefined>(() => {
+    const data = detailData()
+    if (data === undefined) return undefined
+    return { entry: data.entry, sections: buildDetailSections(data, expanded()) }
+  })
+
+  const hasTruncated = createMemo(() => detail()?.sections.some((section) => section.truncated === true) ?? false)
+
   function closeDetail(): void {
-    setDetail(undefined)
+    setDetailData(undefined)
+    setExpanded(false)
+    setDetailOffset(0)
+  }
+
+  function toggleExpand(): void {
+    if (!expanded() && !hasTruncated()) return
+    setExpanded((value) => !value)
     setDetailOffset(0)
   }
 
@@ -348,47 +353,16 @@ export function LogView(props: {
     setDetailOffset((value) => Math.max(0, Math.min(Math.max(0, total - 1), value + delta)))
   }
 
-  function rotateLabel(value: number): string {
-    return value === 0 ? (isV2() ? "no budget" : "off") : formatBytes(value)
-  }
-
-  function warningLabel(warning: string): string {
-    switch (warning) {
-      case "file-permissions":
-        return "the log is readable by other users"
-      case "directory-permissions":
-        return "the log directory is writable by others"
-      case "symlink":
-        return "the log path is a symlink"
-      case "not-regular":
-        return "the log path is not a regular file"
-      default:
-        return warning
-    }
-  }
-
-  async function truncate(target: "current" | "backup" | "all"): Promise<void> {
+  async function truncate(target: "current" | "all"): Promise<void> {
     if (status()?.settings.maintenance === false) {
       toast("maintenance is disabled in the configuration", "warning")
       return
     }
-    if (isV2() && target === "backup") {
-      toast("the v2 store has no rotated backup", "warning")
-      return
-    }
-    if (isV2() && target === "current" && props.sessionID === undefined) {
+    if (target === "current" && props.sessionID === undefined) {
       toast("open a session to delete its log", "warning")
       return
     }
-    const what = isV2()
-      ? target === "current"
-        ? "this session's log"
-        : "all session logs"
-      : target === "current"
-        ? "the current log"
-        : target === "backup"
-          ? "the rotated backup"
-          : "the current log and its backup"
+    const what = target === "current" ? "this session's log" : "all session logs"
     const confirmed = await props.ctx.ui.dialog.confirm({
       title: "Delete the prompt log?",
       message: `This removes ${what}. The action cannot be undone.`,
@@ -396,36 +370,9 @@ export function LogView(props: {
     })
     if (confirmed !== true) return
     try {
-      const result = await api().truncate(target, isV2() ? props.sessionID : undefined)
+      const result = await api().truncate(target, target === "current" ? props.sessionID : undefined)
       toast(`removed ${formatBytes(result.bytesFreed)}`, "success")
-      setDetail(undefined)
-      setDetailOffset(0)
-      await refreshStatus()
-      await refreshList("reset")
-    } catch (cause) {
-      toast(errorMessage(cause), "warning")
-    }
-  }
-
-  async function rotate(): Promise<void> {
-    if (isV2()) {
-      toast("the v2 store is per session; rotation is replaced by retention", "warning")
-      return
-    }
-    if (status()?.settings.maintenance === false) {
-      toast("maintenance is disabled in the configuration", "warning")
-      return
-    }
-    const confirmed = await props.ctx.ui.dialog.confirm({
-      title: "Rotate the prompt log now?",
-      message: "The current log becomes <file>.1 and the previous backup is replaced.",
-      label: { confirm: "Rotate", cancel: "Cancel" },
-    })
-    if (confirmed !== true) return
-    try {
-      const result = await api().rotate()
-      toast(result.rotated ? `rotated ${formatBytes(result.bytes)}` : "there is no log to rotate", "success")
-      setDetail(undefined)
+      setDetailData(undefined)
       setDetailOffset(0)
       await refreshStatus()
       await refreshList("reset")
@@ -467,21 +414,17 @@ export function LogView(props: {
           value: "http",
         },
         {
-          title: `${isV2() ? "Disk budget" : "Rotation"}: ${rotateLabel(current.settings.rotateBytes.value)} (${origin(
-            current.settings.rotateBytes,
-          )})`,
-          description: isV2()
-            ? `Total size of all sessions. Oldest sessions are deleted first. Also keeps sessions for at most ${
-                current.settings.retention?.maxAgeDays === 0
-                  ? "unlimited time"
-                  : `${current.settings.retention?.maxAgeDays ?? "…"} days`
-              } and ${
-                current.settings.retention?.maxSessions === null
-                  ? "unlimited sessions"
-                  : `${current.settings.retention?.maxSessions ?? "…"} sessions`
-              }.`
-            : "Rename the current file to <file>.1 and start a fresh file. Only one backup is kept.",
-          value: "rotate",
+          title: `Disk budget: ${budgetLabel(current.settings.diskBudget.value)} (${origin(current.settings.diskBudget)})`,
+          description: `Total size of all sessions. Oldest sessions are deleted first. Also keeps sessions for at most ${
+            current.settings.retention?.maxAgeDays === 0
+              ? "unlimited time"
+              : `${current.settings.retention?.maxAgeDays ?? "…"} days`
+          } and ${
+            current.settings.retention?.maxSessions === null
+              ? "unlimited sessions"
+              : `${current.settings.retention?.maxSessions ?? "…"} sessions`
+          }.`,
+          value: "budget",
         },
         {
           title: "Reset to the configuration file",
@@ -563,22 +506,18 @@ export function LogView(props: {
     }
 
     const value = await props.ctx.ui.dialog.select<number | false>({
-      title: isV2() ? "Retention disk budget" : "Rotate the log at",
-      current: current.settings.rotateBytes.value === 0 ? false : current.settings.rotateBytes.value,
-      options: ROTATE_PRESETS.map((preset) => ({
-        title: preset.value === false ? (isV2() ? "No budget" : "Never rotate") : preset.title,
+      title: "Retention disk budget",
+      current: current.settings.diskBudget.value === 0 ? false : current.settings.diskBudget.value,
+      options: BUDGET_PRESETS.map((preset) => ({
+        title: preset.value === false ? "No budget" : preset.title,
         description:
           preset.value === false
-            ? isV2()
-              ? "No total byte budget. The age and session limits still apply."
-              : "The file grows without a size limit."
-            : isV2()
-              ? `${preset.title} total budget across all sessions; the oldest sessions are removed first.`
-              : `Rotate when the file reaches ${preset.title}.`,
+            ? "No total byte budget. The age and session limits still apply."
+            : `${preset.title} total budget across all sessions; the oldest sessions are removed first.`,
         value: preset.value,
       })),
     })
-    if (value !== undefined) await applySettings({ rotateBytes: value })
+    if (value !== undefined) await applySettings({ diskBudget: value })
   }
 
   async function filterDialog(): Promise<void> {
@@ -596,14 +535,6 @@ export function LogView(props: {
     const next = !live()
     setLive(next)
     if (next) schedulePoll(0)
-  }
-
-  function toggleSource(): void {
-    if (isV2()) {
-      toast("the v2 store has no rotated backup", "info")
-      return
-    }
-    setSource(source() === "current" ? "backup" : "current")
   }
 
   function toggleScope(): void {
@@ -625,29 +556,20 @@ export function LogView(props: {
 
   const headerLines = createMemo(() => {
     const current = status()
-    const path = current === undefined ? "…" : props.ctx.ui.format.path(current.file.path)
-    const index = current?.index
+    const path = current === undefined ? "…" : props.ctx.ui.format.path(current.store.path)
     const settings = current?.settings
     const lines = [
       `Prompt log${props.sessionID === undefined ? " · all sessions" : ""} · ${path}`,
       current === undefined
         ? "waiting for the prompt logger rpc…"
-        : isV2()
-          ? `size ${formatBytes(current.file.bytes)} · ${index?.entries ?? 0} requests${
-              index?.state === "scanning" ? " (indexing…)" : ""
-            }${index?.capped === true ? " (capped)" : ""}`
-          : `size ${formatBytes(current.file.bytes)} · backup ${formatBytes(current.backup.bytes)} · records ${index?.entries ?? 0}${
-              index?.state === "scanning" ? " (indexing…)" : ""
-            }${index?.capped === true ? " (capped)" : ""}`,
+        : `size ${formatBytes(current.store.bytes)} · ${current.cache.requests} requests`,
       settings === undefined
         ? `scope ${scope()} · type ${type()} · live ${live() ? "on" : "off"}`
-        : `scope ${scope()} · ${isV2() ? "" : `source ${source()} · `}type ${
-            isV2() && type() === "http" ? "with-body" : type()
-          } · live ${live() ? "on" : "off"}${
+        : `scope ${scope()} · type ${type()} · live ${live() ? "on" : "off"}${
             filter() === "" ? "" : ` · search “${filter()}”`
           } · logging ${settings.enabled.value ? "on" : "off"} (${settings.enabled.origin}) · http ${
             settings.http.value ? "on" : "off"
-          } · ${isV2() ? "budget" : "rotate"} ${rotateLabel(settings.rotateBytes.value)}`,
+          } · budget ${budgetLabel(settings.diskBudget.value)}`,
     ]
     return lines.map((line) => displayText(line, 800))
   })
@@ -659,9 +581,9 @@ export function LogView(props: {
     if (current.version !== CONTRACT_VERSION) {
       warnings.push(`the server plugin speaks contract ${current.version}; this viewer expects ${CONTRACT_VERSION}`)
     }
-    for (const warning of current.file.warnings) warnings.push(warningLabel(warning))
-    if (current.file.exists === false) warnings.push("the log file does not exist yet")
-    if (current.index.error !== null) warnings.push(`index: ${current.index.error}`)
+    for (const warning of current.store.warnings) warnings.push(warningLabel(warning))
+    if (current.store.exists === false) warnings.push("the store does not exist yet")
+    if (current.cache.error !== null) warnings.push(`cache: ${current.cache.error}`)
     if (current.settings.maintenance === false) warnings.push("maintenance is disabled in the configuration")
     if (current.lastWriteError !== null) {
       warnings.push(`last write failed at ${current.lastWriteError.at}: ${current.lastWriteError.message}`)
@@ -671,22 +593,18 @@ export function LogView(props: {
 
   const listFooter = createMemo(() => {
     if (!help()) return "j/k move · enter open · n more · ? help · esc close"
-    return isV2()
-      ? `j/k move · g/G first/last · enter open · n more · a scope · t type · f search · l live · x delete session · R refresh · c settings · esc close`
-      : `j/k move · g/G first/last · enter open · n more · s source · a scope · t type · f search · l live · r rotate · x truncate · b backup · R refresh · c settings · esc close`
+    return "j/k move · g/G first/last · enter open · n more · a scope · t type · f search · l live · x delete session · R refresh · c settings · esc close"
   })
 
   const helpLines = createMemo(() => [
     "j/k or arrows move the cursor; g/G jump to the ends.",
     "Enter opens the assembled prompt, the messages and the raw HTTP body.",
     "n loads older entries; the viewer keeps at most 200 in memory.",
-    isV2()
-      ? "a shows all sessions; t cycles the record type. The v2 store has no rotated backup."
-      : "s switches to the rotated backup; a shows all sessions; t cycles the record type.",
+    "a shows all sessions; t cycles the request type.",
     "f searches prompt content: system prompt, messages, HTTP bodies and metadata.",
-    isV2()
-      ? "x deletes this session's log, shift+x deletes every session log, and c opens settings. Retention prunes the store instead of rotating a file."
-      : "r rotates now, x truncates the current log, b deletes the backup, c opens settings.",
+    "In a request, e expands or collapses the truncated sections and j/k scrolls.",
+    "shift+e loads the complete request when the preview read budget was hit.",
+    "x deletes this session's log, shift+x deletes every session log, and c opens settings. Retention prunes the store instead of rotating a file.",
     "The log contains unredacted prompts. Treat a screenshot or a copy as sensitive data.",
   ])
 
@@ -708,6 +626,8 @@ export function LogView(props: {
           command("prompt-logger.detail.end", "Last line", "end", () => {
             setDetailOffset(Math.max(0, detailLines().length - DETAIL_PAGE))
           }),
+          command("prompt-logger.detail.expand", "Expand or collapse sections", "e", toggleExpand),
+          command("prompt-logger.detail.full", "Load the complete request", "shift+e", () => void loadFullDetail()),
           command("prompt-logger.detail.back", "Back to the list", "escape", closeDetail),
           command("prompt-logger.detail.backspace", "Back to the list", "backspace", closeDetail),
           command("prompt-logger.detail.close", "Close the viewer", "q", () => props.close()),
@@ -727,16 +647,13 @@ export function LogView(props: {
         command("prompt-logger.last", "Last entry", "shift+g", () => moveEdge(true)),
         command("prompt-logger.open", "Open the record", "return", () => void openDetail()),
         command("prompt-logger.more", "Load older entries", "n", () => void loadMore()),
-        command("prompt-logger.source", "Toggle current/backup", "s", toggleSource),
         command("prompt-logger.scope", "Toggle session/all sessions", "a", toggleScope),
         command("prompt-logger.type", "Cycle record type", "t", cycleType),
         command("prompt-logger.filter", "Filter entries", "f", () => void filterDialog()),
         command("prompt-logger.live", "Toggle live updates", "l", toggleLive),
         command("prompt-logger.refresh", "Refresh", "shift+r", refreshAll),
-        command("prompt-logger.rotate", "Rotate now", "r", () => void rotate()),
-        command("prompt-logger.truncate", "Truncate the current log", "x", () => void truncate("current")),
-        command("prompt-logger.truncate.all", "Truncate everything", "shift+x", () => void truncate("all")),
-        command("prompt-logger.backup", "Delete the backup", "b", () => void truncate("backup")),
+        command("prompt-logger.truncate", "Delete this session's log", "x", () => void truncate("current")),
+        command("prompt-logger.truncate.all", "Delete every session log", "shift+x", () => void truncate("all")),
         command("prompt-logger.settings", "Settings", "c", () => void settingsDialog()),
         command("prompt-logger.help", "Help", "?", () => {
           setHelp((value) => !value)
@@ -749,10 +666,10 @@ export function LogView(props: {
 
   createEffect(
     on(
-      [source, scope, type, filter],
+      [scope, type, filter],
       () => {
         setCursor(0)
-        setDetail(undefined)
+        setDetailData(undefined)
         setDetailOffset(0)
         void refreshList("reset")
       },
@@ -791,45 +708,6 @@ export function LogView(props: {
         return props.ctx.theme.text.feedback.info.base
       default:
         return props.ctx.theme.text.base
-    }
-  }
-
-  const sectionColor = (tone: SectionTone | undefined): RGBA => {
-    switch (tone) {
-      case "metadata":
-        return props.ctx.theme.text.muted
-      case "system":
-        return props.ctx.theme.text.feedback.info.base
-      case "messages":
-        return props.ctx.theme.text.feedback.success.base
-      case "tools":
-        return props.ctx.theme.text.feedback.warning.base
-      case "http-meta":
-      case "http-body":
-        return props.ctx.theme.text.action.primary.base
-      case "warning":
-        return props.ctx.theme.text.feedback.warning.base
-      default:
-        return props.ctx.theme.text.base
-    }
-  }
-
-  const tokenColor = (token: DetailToken | undefined, fallback: RGBA): RGBA => {
-    switch (token) {
-      case "key":
-        return props.ctx.theme.syntax.variable
-      case "string":
-        return props.ctx.theme.syntax.string
-      case "number":
-        return props.ctx.theme.syntax.number
-      case "boolean":
-        return props.ctx.theme.syntax.keyword
-      case "null":
-        return props.ctx.theme.syntax.comment
-      case "punctuation":
-        return props.ctx.theme.syntax.punctuation
-      default:
-        return fallback
     }
   }
 
@@ -872,17 +750,12 @@ export function LogView(props: {
                 )
               }}
             </For>
-            <Show when={entries().length === 0 && !indexing()}>
+            <Show when={entries().length === 0}>
               <text fg={color("muted")}>
-                {source() === "backup" && status()?.backup.exists === false
-                  ? "no rotated backup exists yet; press s for the current log"
-                  : status()?.settings.enabled.value === false
-                    ? "logging is off; enable it from the settings (c)"
-                    : "no entries yet; the index will fill as the log is read"}
+                {status()?.settings.enabled.value === false
+                  ? "logging is off; enable it from the settings (c)"
+                  : "no entries yet; the store fills as requests are logged"}
               </text>
-            </Show>
-            <Show when={indexing()}>
-              <text fg={color("muted")}>indexing the log…</text>
             </Show>
             <Show when={loading()}>
               <text fg={color("muted")}>loading…</text>
@@ -895,44 +768,21 @@ export function LogView(props: {
           </scrollbox>
         }
       >
-        <box flexDirection="column" flexGrow={1}>
-          <Show when={detail()}>
-            {(current) => (
-              <>
-                <text fg={color("base")} attributes={TextAttributes.BOLD}>
-                  {entryTitle(current().entry)}
-                </text>
-                <text fg={color("muted")}>
-                  section page {Math.floor(detailOffset() / DETAIL_PAGE) + 1} of{" "}
-                  {Math.max(1, Math.ceil(detailLines().length / DETAIL_PAGE))} · j/k scroll · esc back · q close
-                </text>
-                <text fg={color("muted")}>{""}</text>
-                <Show when={detailLoading()}>
-                  <text fg={color("muted")}>loading the record…</text>
-                </Show>
-                <For each={detailPage()}>
-                  {(line) => {
-                    const lineColor = line.tone === undefined ? color("base") : sectionColor(line.tone)
-                    return (
-                      <text fg={lineColor} attributes={line.bold === true ? TextAttributes.BOLD : undefined}>
-                        <For each={line.segments}>
-                          {(segment) => (
-                            <span {...({ fg: tokenColor(segment.token, lineColor) } as {})}>{segment.text}</span>
-                          )}
-                        </For>
-                      </text>
-                    )
-                  }}
-                </For>
-                <text fg={color("muted")}>{""}</text>
-                <text fg={color("muted")}>
-                  {detailOffset() + 1}–{Math.min(detailOffset() + DETAIL_PAGE, detailLines().length)} of{" "}
-                  {detailLines().length} lines · the record is displayed as sanitized plain text
-                </text>
-              </>
-            )}
-          </Show>
-        </box>
+        <Show when={detail()}>
+          {(current) => (
+            <DetailPane
+              ctx={props.ctx}
+              detail={current()}
+              lines={detailLines()}
+              page={detailPage()}
+              offset={detailOffset()}
+              data={detailData()}
+              loading={detailLoading()}
+              expanded={expanded()}
+              hasTruncated={hasTruncated()}
+            />
+          )}
+        </Show>
       </Show>
     </box>
   )

@@ -1,10 +1,13 @@
 import { createHash, randomUUID } from "node:crypto"
 import {
   appendFileSync,
+  closeSync,
   existsSync,
   mkdirSync,
+  openSync,
   readFileSync,
   readdirSync,
+  readSync,
   renameSync,
   rmSync,
   statSync,
@@ -14,20 +17,28 @@ import { join } from "node:path"
 import type { AssembledEvent, HttpEvent } from "../core"
 import { captureBodyBytes, decodeStoredBody, sliceUtf8, type BodyEncoding } from "./body"
 import {
+  MAX_FULL_RECORD_BYTES,
   MAX_RECORD_BYTES,
   MAX_SEARCH_QUERY,
   MAX_SEARCH_RESULTS,
   boundedString,
   clampInteger,
   clampPage,
+  clampReadBytes,
   clampSearchBytes,
   clampSearchMs,
-  normalizeSource,
 } from "./limits"
-import { LogError, type SearchInput, type SearchMatch, type SearchOutput } from "./read"
+import { LogError } from "./errors"
 import { hardenDirectory, hardenFile, inspectPath } from "./paths"
 import { modelRef } from "./summary"
-import type { LogFilters, LogSummary, ModelRef } from "./types"
+import type {
+  LogFilters,
+  LogSummary,
+  ModelRef,
+  SearchInput,
+  SearchMatch,
+  SearchOutput,
+} from "./types"
 
 const V2 = 2
 const SESSION_DIR = "sessions"
@@ -42,17 +53,17 @@ export type V2Retention = {
   readonly maxSessions: number
 }
 
-/** The v2 retention budget, with the v1 rotation option as the total cap. */
+/** The retention budget, with the configured disk budget as the total cap. */
 export function resolveRetention(
   options: {
-    readonly rotateBytes?: number | false
+    readonly diskBudget?: number | false
     readonly retention?: {
       readonly maxTotalBytes?: number | false
       readonly maxAgeDays?: number
       readonly maxSessions?: number
     }
   },
-  effectiveRotateBytes: number,
+  effectiveDiskBudget: number,
 ): V2Retention {
   const configured = options.retention?.maxTotalBytes
   const maxTotalBytes =
@@ -60,8 +71,8 @@ export function resolveRetention(
       ? Number.POSITIVE_INFINITY
       : typeof configured === "number" && Number.isFinite(configured) && configured > 0
         ? Math.floor(configured)
-        : effectiveRotateBytes > 0
-          ? effectiveRotateBytes
+        : effectiveDiskBudget > 0
+          ? effectiveDiskBudget
           : Number.POSITIVE_INFINITY
   const maxAgeDays = options.retention?.maxAgeDays ?? 30
   const maxSessions = options.retention?.maxSessions ?? 200
@@ -162,13 +173,20 @@ export function disarmV2(root: string): void {
   armedV2.delete(root)
 }
 
+const MAX_READ_CACHES = 8
+const MAX_READ_CACHE_BYTES = 64 * 1024 * 1024
+const MAX_SESSION_MAP_BYTES = 64 * 1024 * 1024
+const STREAM_CHUNK_BYTES = 1024 * 1024
+
 type MapCache = {
+  readonly key: string
   readonly systemsFile: string
   readonly messagesFile: string
   systemsSize: number
   messagesSize: number
   systems: Map<string, unknown> | null
   messages: Map<string, unknown> | null
+  bytes: number
 }
 
 function sha256(value: string | Buffer): string {
@@ -304,10 +322,17 @@ export function createV2Writer(root: string, options: V2WriterOptions = {}): V2W
   const session = (sessionID: string): SessionWriter => {
     const existing = sessions.get(sessionID)
     if (existing !== undefined) {
-      // Map insertion order doubles as an LRU.
-      sessions.delete(sessionID)
-      sessions.set(sessionID, existing)
-      return existing
+      // A viewer can delete a session, and retention can prune one, while this
+      // writer still holds its directory and hash sets. Recreate it instead of
+      // appending to a path that no longer exists.
+      if (!existsSync(existing.dir)) {
+        sessions.delete(sessionID)
+      } else {
+        // Map insertion order doubles as an LRU.
+        sessions.delete(sessionID)
+        sessions.set(sessionID, existing)
+        return existing
+      }
     }
     const dir = ensureSessionDir(root, sessionID)
     active.add(safeDirName(sessionID))
@@ -652,17 +677,14 @@ export type V2ListInput = LogFilters & {
 export type V2ListOutput = {
   readonly entries: readonly LogSummary[]
   readonly hasMore: boolean
-  readonly indexing: boolean
-  readonly capped: boolean
   readonly records: number
-  readonly scannedTo: number
-  readonly size: number
   readonly error: string | null
 }
 
 function summaryOf(entry: V2Entry): LogSummary {
   return {
-    offset: 0,
+    key: entry.key,
+    cursor: entry.cursor,
     bytes: entry.bytes,
     at: entry.at,
     type: entry.type,
@@ -671,8 +693,6 @@ function summaryOf(entry: V2Entry): LogSummary {
     agent: entry.agent,
     model: entry.model,
     url: entry.http?.url ?? null,
-    key: entry.key,
-    cursor: entry.cursor,
     ...(entry.messages === null ? {} : { messages: entry.messages }),
     ...(entry.bodyBytes === null ? {} : { bodyBytes: entry.bodyBytes }),
     hasBody: entry.hasBody,
@@ -682,20 +702,6 @@ function summaryOf(entry: V2Entry): LogSummary {
 export function v2List(root: string, input: V2ListInput): V2ListOutput {
   armV2(root)
   const cache = ensureV2(root)
-  const source = normalizeSource(input.source)
-  if (source === "backup") {
-    return {
-      entries: [],
-      hasMore: false,
-      indexing: false,
-      capped: false,
-      records: 0,
-      scannedTo: cache.requestBytes,
-      size: cache.requestBytes,
-      error: cache.error,
-    }
-  }
-
   const limit = clampPage(input.limit)
   const entries: LogSummary[] = []
   let hasMore = false
@@ -713,11 +719,7 @@ export function v2List(root: string, input: V2ListInput): V2ListOutput {
   return {
     entries,
     hasMore,
-    indexing: false,
-    capped: false,
     records: cache.sorted.length,
-    scannedTo: cache.requestBytes,
-    size: cache.requestBytes,
     error: cache.error,
   }
 }
@@ -750,17 +752,6 @@ export function v2Search(root: string, input: SearchInput, signal?: AbortSignal)
   const cache = ensureV2(root)
   const query = boundedString(input.query, MAX_SEARCH_QUERY)
   if (query === undefined) throw new LogError("bad_request", "query must not be empty")
-  if (normalizeSource(input.source) === "backup") {
-    return {
-      matches: [],
-      partial: false,
-      indexing: false,
-      scannedBytes: 0,
-      skipped: 0,
-      capped: false,
-      error: cache.error,
-    }
-  }
 
   const cacheKey = [
     root,
@@ -790,6 +781,7 @@ export function v2Search(root: string, input: SearchInput, signal?: AbortSignal)
   let skipped = 0
   let partial = false
   const started = performance.now()
+  const sessionMaps = new Map<string, ValueMaps | null>()
 
   for (const entry of cache.sorted) {
     if (signal?.aborted === true || performance.now() - started >= budgetMs || scannedBytes >= budgetBytes) {
@@ -811,27 +803,38 @@ export function v2Search(root: string, input: SearchInput, signal?: AbortSignal)
 
     let snippet = ""
     if (entry.assembled !== null) {
-      const maps = mapsFor(root, entry.sessionDir)
-      const system = maps.systems.get(entry.assembled.systemHash)
-      if (system !== undefined) {
-        const text = JSON.stringify(system) ?? ""
-        scannedBytes += Buffer.byteLength(text, "utf8")
-        snippet = snippetOf(text, query, ignoreCase)
-      } else {
-        skipped += 1
+      let maps = sessionMaps.get(entry.sessionDir)
+      if (maps === undefined) {
+        maps =
+          sessionMapBytes(root, entry.sessionDir) <= MAX_SESSION_MAP_BYTES ? mapsFor(root, entry.sessionDir) : null
+        sessionMaps.set(entry.sessionDir, maps)
       }
-      if (snippet === "") {
-        for (const hash of entry.assembled.messageHashes) {
-          const message = maps.messages.get(hash)
-          if (message === undefined) {
-            skipped += 1
-            continue
-          }
-          const text = JSON.stringify(message) ?? ""
+      if (maps === null) {
+        // A very large session is not loaded into memory for a content scan;
+        // metadata and the HTTP body are still searched below.
+        skipped += 1
+      } else {
+        const system = maps.systems.get(entry.assembled.systemHash)
+        if (system !== undefined) {
+          const text = JSON.stringify(system) ?? ""
           scannedBytes += Buffer.byteLength(text, "utf8")
           snippet = snippetOf(text, query, ignoreCase)
-          if (snippet !== "") break
-          if (scannedBytes >= budgetBytes || performance.now() - started >= budgetMs) break
+        } else {
+          skipped += 1
+        }
+        if (snippet === "") {
+          for (const hash of entry.assembled.messageHashes) {
+            const message = maps.messages.get(hash)
+            if (message === undefined) {
+              skipped += 1
+              continue
+            }
+            const text = JSON.stringify(message) ?? ""
+            scannedBytes += Buffer.byteLength(text, "utf8")
+            snippet = snippetOf(text, query, ignoreCase)
+            if (snippet !== "") break
+            if (scannedBytes >= budgetBytes || performance.now() - started >= budgetMs) break
+          }
         }
       }
     }
@@ -862,10 +865,8 @@ export function v2Search(root: string, input: SearchInput, signal?: AbortSignal)
   const output: SearchOutput = {
     matches: matchesOut,
     partial,
-    indexing: false,
     scannedBytes,
     skipped,
-    capped: false,
     error: cache.error,
   }
   searchCaches.set(cacheKey, { at: Date.now(), output })
@@ -887,23 +888,36 @@ function mapCache(root: string, sessionDirName: string): MapCache {
     return existing
   }
   const cache: MapCache = {
+    key,
     systemsFile: join(sessionDir(root, sessionDirName), SYSTEMS_FILE),
     messagesFile: join(sessionDir(root, sessionDirName), MESSAGES_FILE),
     systemsSize: -1,
     messagesSize: -1,
     systems: null,
     messages: null,
+    bytes: 0,
   }
   readCaches.set(key, cache)
   // Message and system maps can be large. Keep only the sessions the viewer is
   // actively reading; the next read reloads from disk.
-  const MAX_READ_CACHES = 8
   while (readCaches.size > MAX_READ_CACHES) {
     const oldest = readCaches.keys().next().value
     if (oldest === undefined) break
     readCaches.delete(oldest)
   }
   return cache
+}
+
+/** Keep the parsed-map cache within a byte budget, not only a session count. */
+function trimReadCaches(protect: string): void {
+  let total = 0
+  for (const cache of readCaches.values()) total += cache.bytes
+  for (const [key, cache] of readCaches) {
+    if (readCaches.size <= 1 || total <= MAX_READ_CACHE_BYTES) break
+    if (key === protect) continue
+    readCaches.delete(key)
+    total -= cache.bytes
+  }
 }
 
 function loadMap(file: string, field: "system" | "message"): Map<string, unknown> {
@@ -945,6 +959,8 @@ function mapsFor(root: string, sessionDirName: string): { systems: Map<string, u
     cache.messages = loadMap(cache.messagesFile, "message")
     cache.messagesSize = messagesSize
   }
+  cache.bytes = Math.max(0, systemsSize) + Math.max(0, messagesSize)
+  trimReadCaches(cache.key)
   return { systems: cache.systems, messages: cache.messages }
 }
 
@@ -961,8 +977,10 @@ export type V2ReadOutput = {
   readonly record: Record<string, unknown> | null
   readonly bytes: number
   readonly truncated: boolean
-  readonly stale: boolean
-  readonly parseError: boolean
+  /** A larger `maxBytes` could return more of the same request. */
+  readonly moreAvailable: boolean
+  /** Logical size of the complete request, including the decoded body. */
+  readonly fullBytes: number
   readonly notFound: boolean
   readonly paths?: {
     readonly session: string
@@ -971,93 +989,239 @@ export type V2ReadOutput = {
   }
 }
 
-export function v2Read(root: string, key: string, maxBytes: number = MAX_RECORD_BYTES): V2ReadOutput {
-  armV2(root)
-  const cache = ensureV2(root)
-  const entry = cache.byKey.get(key)
-  if (entry === undefined) {
-    return { record: null, bytes: 0, truncated: false, stale: false, parseError: false, notFound: true }
-  }
+type ValueMaps = {
+  readonly systems: Map<string, unknown>
+  readonly messages: Map<string, unknown>
+}
 
-  const maps = entry.assembled === null ? null : mapsFor(root, entry.sessionDir)
-  const max = clampInteger(maxBytes, 1024, MAX_RECORD_BYTES, MAX_RECORD_BYTES)
-
-  let system = entry.assembled === null || maps === null ? [] : (maps.systems.get(entry.assembled.systemHash) ?? [])
-  const messages: unknown[] = []
-  let used = Buffer.byteLength(JSON.stringify(system), "utf8")
-  let truncated = false
-  if (used > max) {
-    // A pathological system prompt must still respect the record cap. Keep
-    // its serialized prefix so the viewer can show what the model received.
-    const text = sliceUtf8(JSON.stringify(system), Math.max(0, max - 64))
-    system = [{ type: "text", text }]
-    used = Buffer.byteLength(text, "utf8")
-    truncated = true
-  }
-  if (entry.assembled !== null && maps !== null) {
-    for (const hash of entry.assembled.messageHashes) {
-      const message = maps.messages.get(hash)
-      if (message === undefined) {
-        // A message line can be missing after a crash or a partial prune; the
-        // request is still readable, but it is incomplete.
-        truncated = true
-        continue
+/** Read only the requested hashes, streaming the NDJSON file instead of loading it. */
+function readValuesFromDisk(file: string, field: "system" | "message", wanted: ReadonlySet<string>): Map<string, unknown> {
+  const found = new Map<string, unknown>()
+  if (wanted.size === 0) return found
+  let fd: number | undefined
+  try {
+    fd = openSync(file, "r")
+    const buffer = Buffer.allocUnsafe(STREAM_CHUNK_BYTES)
+    let carry = Buffer.alloc(0)
+    while (true) {
+      const bytesRead = readSync(fd, buffer, 0, buffer.length, null)
+      if (bytesRead === 0) break
+      const chunk =
+        carry.length === 0
+          ? buffer.subarray(0, bytesRead)
+          : Buffer.concat([carry, buffer.subarray(0, bytesRead)])
+      let start = 0
+      while (true) {
+        const newline = chunk.indexOf(0x0a, start)
+        if (newline === -1) break
+        const line = chunk.toString("utf8", start, newline)
+        const hash = /^\{"v":2,"hash":"([a-f0-9]{64})"/.exec(line)?.[1]
+        if (hash !== undefined && wanted.has(hash) && !found.has(hash)) {
+          try {
+            const parsed = JSON.parse(line) as Record<string, unknown>
+            if (parsed.v === V2) found.set(hash, parsed[field])
+          } catch {
+            // A partial or malformed line is treated as missing.
+          }
+          if (found.size === wanted.size) return found
+        }
+        start = newline + 1
       }
-      const size = Buffer.byteLength(JSON.stringify(message), "utf8")
-      if (used + size > max) {
-        truncated = true
-        break
-      }
-      messages.push(message)
-      used += size
+      carry = Buffer.from(chunk.subarray(start))
     }
+    if (carry.length > 0) {
+      const line = carry.toString("utf8")
+      const hash = /^\{"v":2,"hash":"([a-f0-9]{64})"/.exec(line)?.[1]
+      if (hash !== undefined && wanted.has(hash) && !found.has(hash)) {
+        try {
+          const parsed = JSON.parse(line) as Record<string, unknown>
+          if (parsed.v === V2) found.set(hash, parsed[field])
+        } catch {
+          // Ignore the partial trailing line from a crash.
+        }
+      }
+    }
+  } catch {
+    // Missing or unreadable file: every requested hash stays missing.
+  } finally {
+    if (fd !== undefined) closeSync(fd)
+  }
+  return found
+}
+
+function sessionMapBytes(root: string, sessionDirName: string): number {
+  let total = 0
+  try {
+    total += statSync(join(sessionDir(root, sessionDirName), SYSTEMS_FILE)).size
+  } catch {
+    // Missing systems file.
+  }
+  try {
+    total += statSync(join(sessionDir(root, sessionDirName), MESSAGES_FILE)).size
+  } catch {
+    // Missing messages file.
+  }
+  return total
+}
+
+function mapsForRead(root: string, entry: V2Entry, maxMapBytes: number): ValueMaps | null {
+  if (entry.assembled === null) return null
+  if (sessionMapBytes(root, entry.sessionDir) <= maxMapBytes) {
+    return mapsFor(root, entry.sessionDir)
+  }
+  const systems = readValuesFromDisk(
+    join(sessionDir(root, entry.sessionDir), SYSTEMS_FILE),
+    "system",
+    new Set([entry.assembled.systemHash]),
+  )
+  const messages = readValuesFromDisk(
+    join(sessionDir(root, entry.sessionDir), MESSAGES_FILE),
+    "message",
+    new Set(entry.assembled.messageHashes),
+  )
+  return { systems, messages }
+}
+
+type SystemPart = {
+  readonly system: unknown
+  readonly used: number
+  readonly truncated: boolean
+  readonly budgetTruncated: boolean
+}
+
+type MessagePart = {
+  readonly messages: unknown[]
+  readonly used: number
+  readonly truncated: boolean
+  readonly budgetTruncated: boolean
+}
+
+type HttpPart = {
+  readonly http: Record<string, unknown> | null
+  readonly used: number
+  readonly truncated: boolean
+  readonly budgetTruncated: boolean
+  readonly bodyLogicalBytes: number | null
+}
+
+function assembleSystem(entry: V2Entry, maps: ValueMaps | null, max: number): SystemPart {
+  const stored = entry.assembled === null || maps === null ? undefined : maps.systems.get(entry.assembled.systemHash)
+  let system: unknown = stored ?? []
+  let used = Buffer.byteLength(JSON.stringify(system), "utf8")
+  if (used <= max) return { system, used, truncated: false, budgetTruncated: false }
+
+  // A pathological system prompt must still respect the record cap. Keep its
+  // serialized prefix so the viewer can show what the model received.
+  const text = sliceUtf8(JSON.stringify(system), Math.max(0, max - 64))
+  system = [{ type: "text", text }]
+  used = Buffer.byteLength(text, "utf8")
+  return { system, used, truncated: true, budgetTruncated: true }
+}
+
+function assembleMessages(entry: V2Entry, maps: ValueMaps | null, max: number, used: number): MessagePart {
+  const messages: unknown[] = []
+  let truncated = false
+  let budgetTruncated = false
+  if (entry.assembled === null || maps === null) {
+    return { messages, used, truncated, budgetTruncated }
   }
 
-  let http: Record<string, unknown> | null = null
-  if (entry.http !== null) {
-    const stored = readBody(root, entry.sessionDir, entry.http.bodyHash)
-    if (stored === null) {
-      http = {
+  for (const hash of entry.assembled.messageHashes) {
+    const message = maps.messages.get(hash)
+    if (message === undefined) {
+      // A message line can be missing after a crash or a partial prune; the
+      // request is still readable, but it is incomplete.
+      truncated = true
+      continue
+    }
+    const size = Buffer.byteLength(JSON.stringify(message), "utf8")
+    if (used + size > max) {
+      truncated = true
+      budgetTruncated = true
+      break
+    }
+    messages.push(message)
+    used += size
+  }
+  return { messages, used, truncated, budgetTruncated }
+}
+
+function assembleHttp(entry: V2Entry, root: string, max: number, used: number): HttpPart {
+  if (entry.http === null) {
+    return { http: null, used, truncated: false, budgetTruncated: false, bodyLogicalBytes: null }
+  }
+
+  const stored = readBody(root, entry.sessionDir, entry.http.bodyHash)
+  if (stored === null) {
+    return {
+      http: {
         url: entry.http.url,
         bodyUnavailable: true,
         bodyEncoding: entry.http.bodyEncoding,
         bodyBytes: entry.http.bodyBytes,
-      }
-    } else {
-      const decoded = decodeStoredBody(stored, entry.http.bodyEncoding)
-      let body = decoded.text
-      let bodyBase64 = decoded.base64
-      let bodyTruncated = entry.http.truncated === true
-      const remaining = Math.max(0, max - used)
-      if (body !== null) {
-        const bodyBytes = Buffer.byteLength(body, "utf8")
-        if (bodyBytes > remaining) {
-          body = sliceUtf8(body, remaining)
-          bodyTruncated = true
-        }
-      } else if (bodyBase64 !== null) {
-        const kept = Math.min(bodyBase64.length, remaining)
-        if (kept < bodyBase64.length) {
-          bodyBase64 = bodyBase64.slice(0, kept)
-          bodyTruncated = true
-        }
-      }
-      http = {
-        url: entry.http.url,
-        ...(body === null ? {} : { body }),
-        ...(bodyBase64 === null ? {} : { bodyBase64 }),
-        bodyEncoding: entry.http.bodyEncoding,
-        ...(entry.http.contentType === undefined ? {} : { contentType: entry.http.contentType }),
-        bodyBytes: entry.http.bodyBytes,
-        ...(decoded.decodedBytes === null ? {} : { decodedBytes: decoded.decodedBytes }),
-        ...(bodyTruncated ? { bodyTruncated: true } : {}),
-      }
-      used += body === null ? (bodyBase64?.length ?? 0) : Buffer.byteLength(body, "utf8")
-      if (bodyTruncated) truncated = true
+      },
+      used,
+      truncated: false,
+      budgetTruncated: false,
+      bodyLogicalBytes: null,
     }
   }
 
-  const record: Record<string, unknown> = {
+  const decoded = decodeStoredBody(stored, entry.http.bodyEncoding)
+  // The line records the wire size; the decoded size is what the viewer budget
+  // actually counts. Compute it before slicing the body.
+  const decodedBodyBytes =
+    decoded.decodedBytes ??
+    (decoded.text !== null ? Buffer.byteLength(decoded.text, "utf8") : (decoded.base64?.length ?? 0))
+  const bodyLogicalBytes = entry.http.truncated === true ? entry.http.bodyBytes : decodedBodyBytes
+  let body = decoded.text
+  let bodyBase64 = decoded.base64
+  const bodyCapped = entry.http.truncated === true
+  let bodyTruncated = bodyCapped
+  let budgetTruncated = false
+  const remaining = Math.max(0, max - used)
+  if (body !== null) {
+    const bodyBytes = Buffer.byteLength(body, "utf8")
+    if (bodyBytes > remaining) {
+      body = sliceUtf8(body, remaining)
+      bodyTruncated = true
+      budgetTruncated = true
+    }
+  } else if (bodyBase64 !== null) {
+    const kept = Math.min(bodyBase64.length, remaining)
+    if (kept < bodyBase64.length) {
+      bodyBase64 = bodyBase64.slice(0, kept)
+      bodyTruncated = true
+      budgetTruncated = true
+    }
+  }
+  const http: Record<string, unknown> = {
+    url: entry.http.url,
+    ...(body === null ? {} : { body }),
+    ...(bodyBase64 === null ? {} : { bodyBase64 }),
+    bodyEncoding: entry.http.bodyEncoding,
+    ...(entry.http.contentType === undefined ? {} : { contentType: entry.http.contentType }),
+    bodyBytes: entry.http.bodyBytes,
+    ...(decoded.decodedBytes === null ? {} : { decodedBytes: decoded.decodedBytes }),
+    ...(bodyCapped ? { bodyCapped: true } : {}),
+    ...(bodyTruncated ? { bodyTruncated: true } : {}),
+  }
+  return {
+    http,
+    used: used + (body === null ? (bodyBase64?.length ?? 0) : Buffer.byteLength(body, "utf8")),
+    truncated: bodyTruncated,
+    budgetTruncated,
+    bodyLogicalBytes,
+  }
+}
+
+function buildRecord(
+  entry: V2Entry,
+  system: unknown,
+  messages: unknown[],
+  http: Record<string, unknown> | null,
+): Record<string, unknown> {
+  return {
     type: entry.assembled === null ? "http" : "assembled",
     at: entry.at,
     kind: entry.kind,
@@ -1077,13 +1241,45 @@ export function v2Read(root: string, key: string, maxBytes: number = MAX_RECORD_
     ...(entry.assembled === null && http !== null ? http : {}),
     ...(entry.assembled !== null && http !== null ? { http } : {}),
   }
+}
+
+function fullBytesOf(entry: V2Entry, bodyLogicalBytes: number | null): number {
+  const httpBytes = entry.http === null ? 0 : (bodyLogicalBytes ?? entry.http.bodyBytes)
+  return entry.assembled === null ? (entry.http === null ? entry.bytes : httpBytes) : entry.bytes + httpBytes
+}
+
+export type V2ReadOptions = {
+  /** Test hook: force the streaming path with a value below the session size. */
+  readonly maxMapBytes?: number
+}
+
+export function v2Read(
+  root: string,
+  key: string,
+  maxBytes: number = MAX_RECORD_BYTES,
+  options: V2ReadOptions = {},
+): V2ReadOutput {
+  armV2(root)
+  const cache = ensureV2(root)
+  const entry = cache.byKey.get(key)
+  if (entry === undefined) {
+    return { record: null, bytes: 0, truncated: false, moreAvailable: false, fullBytes: 0, notFound: true }
+  }
+
+  const max = clampReadBytes(maxBytes)
+  const maps = mapsForRead(root, entry, options.maxMapBytes ?? MAX_SESSION_MAP_BYTES)
+  const system = assembleSystem(entry, maps, max)
+  const messages = assembleMessages(entry, maps, max, system.used)
+  const http = assembleHttp(entry, root, max, messages.used)
+  const record = buildRecord(entry, system.system, messages.messages, http.http)
+  const budgetTruncated = system.budgetTruncated || messages.budgetTruncated || http.budgetTruncated
 
   return {
     record,
     bytes: entry.bytes,
-    truncated,
-    stale: false,
-    parseError: false,
+    truncated: system.truncated || messages.truncated || http.truncated,
+    moreAvailable: budgetTruncated && max < MAX_FULL_RECORD_BYTES,
+    fullBytes: fullBytesOf(entry, http.bodyLogicalBytes),
     notFound: false,
     paths: {
       session: sessionDir(root, entry.sessionDir),
@@ -1168,8 +1364,7 @@ export function v2Status(root: string): V2Status {
   }
 }
 
-export function v2Delete(root: string, target: "current" | "backup" | "all", sessionID?: string): number {
-  if (target === "backup") return 0
+export function v2Delete(root: string, target: "current" | "all", sessionID?: string): number {
   let freed = 0
   const remove = (dir: string): void => {
     try {

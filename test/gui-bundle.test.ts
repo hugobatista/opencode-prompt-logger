@@ -147,45 +147,31 @@ if (existsSync(bundlePath)) {
       expect(typeof settings?.render).toBe("function")
 
       const status = {
-        version: 2,
-        format: "v2",
-        file: {
+        version: 4,
+        store: {
           path: "/tmp/opencode/prompt-logger",
           exists: true,
           bytes: 1024,
           mtimeMs: 1,
-          regular: true,
+          directory: true,
           symlink: false,
           mode: 0o700,
           directoryMode: 0o755,
           warnings: [],
         },
-        backup: {
-          path: "/tmp/opencode/prompt-logger_backup",
-          exists: false,
-          bytes: 0,
-          mtimeMs: null,
-          regular: false,
-          symlink: false,
-          mode: null,
-          directoryMode: null,
-          warnings: [],
-        },
         settings: {
           enabled: { value: true, origin: "config" },
           http: { value: true, origin: "config" },
-          rotateBytes: { value: 268435456, origin: "config" },
-          file: { value: "/tmp/opencode/prompt-logger", origin: "config" },
+          diskBudget: { value: 268435456, origin: "config" },
+          directory: { value: "/tmp/opencode/prompt-logger", origin: "config" },
           maintenance: true,
+          retentionMaxAgeDays: { value: 30, origin: "config" },
+          retentionMaxSessions: { value: 200, origin: "config" },
           retention: { maxTotalBytes: 268435456, maxAgeDays: 30, maxSessions: 200 },
         },
-        index: {
-          armed: true,
-          state: "warm",
-          entries: 3,
-          scannedTo: 1,
-          size: 1,
-          capped: false,
+        cache: {
+          requests: 3,
+          requestBytes: 1,
           lastScanMs: 1,
           error: null,
         },
@@ -227,8 +213,9 @@ if (existsSync(bundlePath)) {
       await new Promise((resolve) => setTimeout(resolve, 200))
       const text = container.textContent ?? ""
       expect(text).toContain("Log model requests")
+      expect(text).toContain("Request cache")
       expect(text).toContain("Reset runtime settings")
-      expect(text).toContain("Delete and truncate actions")
+      expect(text).toContain("Delete actions")
     })
   })
 }

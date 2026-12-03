@@ -15,6 +15,7 @@ import {
   v2SessionDir,
   v2Status,
 } from "../src/log/v2"
+import { MAX_FULL_RECORD_BYTES } from "../src/log/limits"
 
 const ROOT = mkdtempSync(join(tmpdir(), "prompt-logger-v2-"))
 
@@ -179,6 +180,32 @@ describe("v2 writer", () => {
     expect(v2List(join(ROOT, "delete"), { limit: 10 }).entries).toHaveLength(0)
   })
 
+  test("recreates a deleted session on the next write", async () => {
+    const root = join(ROOT, "recreate-delete")
+    const writer = createV2Writer(root, { onError: (error) => { throw error } })
+    await writer.writeAssembled("context", assembled("ses_again", [{ role: "user", content: "one" }]))
+
+    v2Delete(root, "current", "ses_again")
+    expect(v2List(root, { limit: 10 }).entries).toHaveLength(0)
+
+    await writer.writeAssembled("context", assembled("ses_again", [{ role: "user", content: "two" }]))
+    expect(v2List(root, { limit: 10 }).entries).toHaveLength(1)
+  })
+
+  test("recreates a pruned session on the next write", async () => {
+    const root = join(ROOT, "recreate-prune")
+    const writer = createV2Writer(root, { onError: (error) => { throw error } })
+    await writer.writeAssembled("context", assembled("ses_pruned", [{ role: "user", content: "old" }]))
+
+    const dir = v2SessionDir(root, "ses_pruned")
+    ageSession(dir, new Date(Date.now() - 40 * 24 * 60 * 60 * 1000))
+    v2Prune(root, { maxTotalBytes: 1, maxAgeDays: 0, maxSessions: 100 }, new Set())
+    expect(v2List(root, { limit: 10 }).entries).toHaveLength(0)
+
+    await writer.writeAssembled("context", assembled("ses_pruned", [{ role: "user", content: "new" }]))
+    expect(v2List(root, { limit: 10 }).entries).toHaveLength(1)
+  })
+
   test("prunes old sessions by budget, skipping active ones", async () => {
     const root = join(ROOT, "prune")
     const writer = createV2Writer(root, { onError: (error) => { throw error } })
@@ -238,7 +265,27 @@ describe("v2 writer", () => {
     const read = v2Read(root, entry?.key ?? "", 1024)
     const system = (read.record as Record<string, unknown>).system as Array<{ text?: string }>
     expect(read.truncated).toBe(true)
+    expect(read.moreAvailable).toBe(true)
     expect(system[0]?.text?.length ?? 0).toBeLessThanOrEqual(1024)
+  })
+
+  test("returns the rest with an explicit full read budget", async () => {
+    const root = join(ROOT, "full-read")
+    const writer = createV2Writer(root, { onError: (error) => { throw error } })
+    const payload = "x".repeat(2 * 1024 * 1024 + 1024)
+    await writer.writeAssembled("context", assembled("ses_full", [{ role: "user", content: payload }]))
+
+    const entry = v2List(root, { limit: 1 }).entries[0]
+    const preview = v2Read(root, entry?.key ?? "")
+    expect(preview.truncated).toBe(true)
+    expect(preview.moreAvailable).toBe(true)
+    expect((preview.record as Record<string, unknown>).messages).toEqual([])
+
+    const full = v2Read(root, entry?.key ?? "", MAX_FULL_RECORD_BYTES)
+    expect(full.truncated).toBe(false)
+    expect(full.moreAvailable).toBe(false)
+    expect((full.record as Record<string, unknown>).messages).toHaveLength(1)
+    expect(full.fullBytes).toBeGreaterThan(2 * 1024 * 1024)
   })
 
   test("searches system, messages, HTTP bodies and metadata", async () => {
@@ -277,6 +324,52 @@ describe("v2 writer", () => {
     expect(bySession.matches).toHaveLength(0)
   })
 
+  test("reports the decoded size of a compressed body", async () => {
+    const root = join(ROOT, "full-read-gzip")
+    const writer = createV2Writer(root, { onError: (error) => { throw error } })
+    const payload = JSON.stringify({ text: "x".repeat(3 * 1024 * 1024) })
+    await writer.writeAssembled("context", assembled("ses_gzip", []))
+    await writer.writeHttp({
+      sessionID: "ses_gzip",
+      agent: "plan",
+      model: { providerID: "anthropic", id: "claude" },
+      kind: "primary",
+      request: new Request("https://api.example.com/v1/messages", {
+        method: "POST",
+        headers: { "content-encoding": "gzip", "content-type": "application/json" },
+        body: gzipSync(Buffer.from(payload)),
+      }),
+    })
+
+    const entry = v2List(root, { limit: 1 }).entries[0]
+    const preview = v2Read(root, entry?.key ?? "")
+    expect(preview.truncated).toBe(true)
+    expect(preview.moreAvailable).toBe(true)
+    expect(preview.fullBytes).toBeGreaterThan(3 * 1024 * 1024)
+
+    const full = v2Read(root, entry?.key ?? "", MAX_FULL_RECORD_BYTES)
+    expect(full.truncated).toBe(false)
+    const http = (full.record as Record<string, unknown>).http as Record<string, unknown>
+    expect((http.body as string).length).toBe(payload.length)
+    expect(full.fullBytes).toBeGreaterThan(3 * 1024 * 1024)
+  })
+
+  test("streams requested hashes instead of loading a whole session map", async () => {
+    const root = join(ROOT, "streamed-maps")
+    const writer = createV2Writer(root, { onError: (error) => { throw error } })
+    await writer.writeAssembled("context", assembled("ses_stream", [
+      { role: "user", content: "first" },
+      { role: "assistant", content: "second" },
+    ]))
+
+    const entry = v2List(root, { limit: 1 }).entries[0]
+    const cached = v2Read(root, entry?.key ?? "", MAX_FULL_RECORD_BYTES)
+    const streamed = v2Read(root, entry?.key ?? "", MAX_FULL_RECORD_BYTES, { maxMapBytes: 0 })
+    expect(streamed.record).toEqual(cached.record)
+    expect(streamed.truncated).toBe(false)
+    expect(streamed.fullBytes).toBe(cached.fullBytes)
+  })
+
   test("marks a record with a missing message line as truncated", async () => {
     const root = join(ROOT, "missing")
     const writer = createV2Writer(root, { onError: (error) => { throw error } })
@@ -285,6 +378,7 @@ describe("v2 writer", () => {
     rmSync(join(v2SessionDir(root, "ses_missing"), "messages.ndjson"))
     const read = v2Read(root, entry?.key ?? "")
     expect(read.truncated).toBe(true)
+    expect(read.moreAvailable).toBe(false)
     expect((read.record as Record<string, unknown>).messages).toEqual([])
   })
 

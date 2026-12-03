@@ -7,11 +7,10 @@
 
 OpenCode plugin. Records what is actually sent to the model — the fully
 assembled system prompt and the raw provider request body — and reads it back in
-a terminal panel or an OpenCode Desktop panel. The default v2 store keeps one
-directory per session, stores each message and system prompt once, and keeps
-compressed bodies as byte blobs, so a long conversation is not copied into every
-request. A single-file NDJSON format remains available with the `file` option.
-Nothing is rewritten; the plugin only observes the request path.
+a terminal panel or an OpenCode Desktop panel. The store keeps one directory per
+session, stores each message and system prompt once, and keeps compressed bodies
+as byte blobs, so a long conversation is not copied into every request. Nothing
+is rewritten; the plugin only observes the request path.
 
 > **Requires OpenCode V2.4.3 or newer.** The viewer uses the plugin RPC and the
 > TUI/desktop plugin APIs added in 2.4. The desktop part is experimental in the
@@ -41,46 +40,39 @@ to inspect the request that produced it.
 
 - Registers `ctx.session.hook(kind, …)` for `context` (the agent loop,
   including tool-driven continuations), `compaction`, `generate`, and `title`,
-  and writes one request record per call with `system`, `messages`, `model`,
-  `sessionID`, and the names of the available `tools`.
+  and writes one request line per call with the model, session, agent, tool
+  names, system hash and ordered message hashes.
 - Registers `ctx.session.hook("http.request", …)` and, when the `http` option is
   enabled, keeps the raw request body as the bytes that went on the wire. Bodies
   are one-shot streams, so the plugin reads a clone and leaves the original
   untouched. A gzip/brotli/deflate body is decompressed only when the viewer
   opens it; the stored blob stays lossless.
-- Uses the **v2 per-session store** by default: `sessions/<id>/systems.ndjson`,
+- Uses a **per-session store**: `sessions/<id>/systems.ndjson`,
   `messages.ndjson`, `requests.ndjson`, and content-addressed
   `bodies/<sha256>.bin`. Messages and system prompts are hashed and written once
   per session; each request stores an ordered hash list instead of repeating the
   whole history. An `http` line is linked to the assembled request it belongs
   to, so the viewer shows one row per model call.
-- Keeps the **legacy v1 NDJSON file** when the `file` option is set (and
-  `directory` is not). It remains fully readable and is the right choice when
-  you need one line per request for `jq`, an external log shipper, or an older
-  workflow.
 - Creates the store with **owner-only permissions** (`0600` files, `0700`
-  directories on POSIX), because it holds unredacted prompts. An existing file
-  created by an older version is hardened before the first append.
+  directories on POSIX), because it holds unredacted prompts.
 - Writes to a plugin-owned directory under the per-user state directory of
   your OS by default — never a shared temp directory. Windows uses
   `%LOCALAPPDATA%\opencode\prompt-logger\`, macOS
   `~/Library/Application Support/opencode/prompt-logger/`, and Linux
   `$XDG_STATE_HOME/opencode/prompt-logger/`. Override it with the `directory`
   option.
-- Bounds the v2 store by retention: a total byte budget (256 MiB by default,
-  from `rotateBytes`), a maximum age (30 days) and a maximum session count (200).
+- Bounds the store by retention: a total byte budget (256 MiB by default,
+  from `diskBudget`), a maximum age (30 days) and a maximum session count (200).
   The oldest sessions are removed first, and a session still being written is
-  left alone for a short grace period. Set `retention` to tune it, or use the
-  legacy `file` format to keep its single-file rotation.
+  left alone for a short grace period. Set `retention` to tune it.
 - Serves a bounded **viewer RPC** to the TUI and desktop parts, and to any
-  other client: status, paged summaries, one record at a time, a bounded
-  content search on v1, and confirmed maintenance. The RPC stays registered when
-  logging is disabled, so an existing log can still be inspected and logging
-  turned back on.
-- Builds the index **lazily, only when a viewer first asks**. The v1 write path
-  never parses or summarises a record; the v2 writer hashes only the new
-  messages and appends them. While a viewer is open, new writes schedule a
-  coalesced change notification.
+  other client: status, paged summaries, one request at a time, and a bounded
+  content search. The RPC stays registered when logging is disabled, so an
+  existing store can still be inspected and logging turned back on.
+- Builds its cache **lazily, only when a viewer first asks**. The writer hashes
+  only the new messages and appends them; it never parses or summarises a
+  request. While a viewer is open, new writes schedule a coalesced change
+  notification.
 - Is **enabled by default** after installation, and can be turned off with the
   `enabled` option or from the viewer settings without uninstalling. Disabled
   means **no writes**: hooks stay registered and return immediately, the RPC
@@ -96,7 +88,7 @@ to inspect the request that produced it.
 The package ships three parts from one installation: the server plugin, a TUI
 panel (`./tui`) and an experimental desktop GUI (`./gui-experimental`). Both
 clients read the same server RPC, so they work against a local or a remote
-server and never open the log file themselves.
+server and never open the store themselves.
 
 ### TUI
 
@@ -111,29 +103,32 @@ session, the palette command does not.
 
 | Key            | Action                                                       |
 | -------------- | ------------------------------------------------------------ |
-| `j` / `k`      | Move the cursor                                              |
+| `j` / `k`      | Move the cursor; scroll a request                            |
 | `g` / `G`      | First / last entry                                           |
-| `Enter`        | Open the selected record                                     |
+| `Enter`        | Open the selected request                                    |
 | `n`            | Load older entries (at most 200 are kept in memory)          |
-| `s`            | Switch between the current log and the `<file>.1` backup (v1) |
+| `e`            | Expand or collapse truncated sections in the request view    |
+| `Shift+E`      | Load the complete request (up to 16 MB) when truncated      |
 | `a`            | Switch between this session and all sessions (in the panel)  |
-| `t`            | Cycle all / assembled / HTTP records                         |
+| `t`            | Cycle all / assembled / with-body requests                   |
 | `f`            | Search prompt content and metadata                           |
 | `l`            | Toggle live updates                                          |
-| `r`            | Rotate the log now (confirmed, v1)                           |
-| `x`            | Truncate the current file (v1) or delete this session (v2)   |
-| `b`            | Delete the rotated backup (confirmed, v1)                    |
+| `x`            | Delete this session's log (confirmed)                        |
+| `X`            | Delete every session's log (confirmed)                       |
 | `c`            | Runtime settings and reset to the config                     |
 | `R`            | Refresh                                                      |
 | `?`            | Help                                                         |
-| `Esc`          | Back from a record, close the panel, or return Home          |
+| `Esc`          | Back from a request, close the panel, or return Home         |
 
-The record view is sanitized text with semantic colours: metadata, the assembled
+The request view is sanitized text with semantic colours: metadata, the assembled
 system prompt, the message summary and role list, the tool names, and the raw
 HTTP body each have their own section tone. JSON bodies are token-highlighted
 (keys, strings, numbers, booleans, null and punctuation), and a binary body is
-shown as metadata plus a bounded base64 preview. A record is read only when it
-is opened, so the list stays cheap even on a large store.
+shown as metadata plus a bounded base64 preview. A section is previewed at
+16 KB; when it is longer, `e` reveals up to 256 KB in the terminal. When the
+request itself exceeded the 2 MB read budget, `Shift+E` loads the complete
+request (up to 16 MB) before the sections are rebuilt. A request is read only
+when it is opened, so the list stays cheap even on a large store.
 
 ### OpenCode Desktop
 
@@ -141,11 +136,20 @@ The same data is available in a **Prompt log** side tab, a session-header
 button, the **+** menu, the command palette, and a **Prompt logger** settings
 page. Install the package in `opencode.json(c)`; the desktop app reads its GUI
 from that server. The side tab is session-scoped by default and has the same
-scope/type/filter controls, a live toggle, a record view with **Copy JSON** and
-**Reveal file**, and the confirmed delete actions. The source picker and
-rotation actions appear only for the legacy v1 file; the v2 store has no rotated
-backup. The settings page holds the effective configuration, runtime overrides,
-storage path and permissions warnings, index status and maintenance actions.
+scope/type/filter controls, a live toggle, a request view with **Copy JSON**,
+**Reveal store**, **Reveal request** and **Reveal body**, and the confirmed
+delete actions. A truncated section shows a **Show more** button; the expanded
+text is computed only when clicked, revealed in 4 MB chunks, and rendered as
+plain text above 200k characters so the initial view stays responsive. The
+section controls stay in sticky bars at the top and bottom, so **Show less** is
+always reachable; the chevron on the left collapses the whole section so the
+other sections are visible. When the 2 MB read budget cut the request,
+**Load complete entry** requests up to 16 MB; beyond that, use **Reveal
+request** or **Reveal body**. The list and detail pane take keyboard focus:
+arrows scroll, PageUp/PageDown page, and Home/End jump to the ends. The settings
+page
+holds the effective configuration, runtime overrides, storage path and
+permissions warnings, cache status and maintenance actions.
 
 The palette commands are available without a session as well: **Prompt log**
 falls back to the settings page on Home, and **Prompt logger settings** always
@@ -157,14 +161,12 @@ experimental in OpenCode; the package pins the SDK version it is built against.
 
 ### What the list shows
 
-The list carries metadata only: time, record type and kind, session, agent,
+The list carries metadata only: time, request type and kind, session, agent,
 model, size, message count and whether the request has an HTTP body. Prompt and
 body content is never part of the list response. The viewer follows the store
 with a coalesced server event and a cheap status poll while it is visible; a
 hidden panel does no polling. The `search` RPC scans the system prompt, the
-messages and the raw HTTP body, with a 2 s / 128 MB budget. The filter box uses
-it in both formats; in v2 it also matches metadata, and in v1 the other filters
-(session, type, kind, agent, model) still narrow the scan.
+messages, the raw HTTP body and the metadata, with a 2 s / 128 MB budget.
 
 ## Sensitive data
 
@@ -188,18 +190,18 @@ Do not leave it running as everyday logging:
 - **Regulated or personal data** — if a session handles PII, PHI, secrets, or
   client data, the log reproduces all of it.
 - **Credentials in context** — anything that reached the model (API keys in
-  tool output, tokens, private keys) lands in the store, including in the v1
-  `<file>.1` backup and in v2 body blobs.
+  tool output, tokens, private keys) lands in the store, including in body
+  blobs.
 - **Shared machines** — the default store is `0600` files in `0700`
   directories on POSIX, and inherits the user's ACLs on Windows. A custom
-  `file` or `directory` keeps the plugin's own files private, but its parent is
+  `directory` keeps the plugin's own directories private, but its parent is
   not the plugin's to restrict: don't point it at a shared or world-readable
   location. The UI reports a warning when it detects one.
-- **Sharing** — never paste the file, a line, or a record into an issue, a
-  chat, or a support ticket without redacting it first.
+- **Sharing** — never paste a session directory, a request line, or a record
+  into an issue, a chat, or a support ticket without redacting it first.
 - **Terminal content** — the viewer strips ANSI, OSC, control and bidi
   characters before rendering, so a prompt or a tool output cannot rewrite the
-  terminal. The raw file keeps the original bytes; **Copy JSON** copies the
+  terminal. The raw store keeps the original bytes; **Copy JSON** copies the
   raw record.
 - **The viewer RPC** is served by the OpenCode server and uses the same access
   as the rest of its API. Any client with server access can read the log. Set
@@ -211,14 +213,14 @@ store afterwards.
 ## Disk usage
 
 Prompts and tool output are large, and every model request carries the whole
-conversation. The v2 store avoids copying that history into every request, but a
+conversation. The store avoids copying that history into every request, but a
 busy agent still writes tens of MB per hour, and a forgotten store fills the
-disk in hours to days. A full disk does not only break the log: it breaks
+disk in hours to days. A full disk does not only break logging: it breaks
 everything else on the host, including OpenCode's own database and logs.
 
-### v2 retention
+### Retention
 
-The v2 store is pruned, not rotated. By default it keeps at most **256 MiB**,
+The store is pruned, not rotated. By default it keeps at most **256 MiB**,
 sessions newer than **30 days**, and at most **200 sessions**. The oldest
 sessions are removed first; a session written in the last 15 minutes is left
 alone so a prune cannot race an active request. Pruning runs shortly after
@@ -227,50 +229,22 @@ startup and then hourly.
 ```jsonc
 "options": {
   "directory": "/var/log/opencode-prompts",
-  "rotateBytes": 536870912,        // total budget: 512 MiB
+  "diskBudget": 536870912,        // total budget: 512 MiB
   "retention": {
     "maxAgeDays": 14,
     "maxSessions": 100,
-    "maxTotalBytes": 536870912     // overrides rotateBytes; false = no byte cap
+    "maxTotalBytes": 536870912     // overrides diskBudget; false = no byte cap
   }
 }
 ```
 
-`rotateBytes` is reused as the v2 total budget so an existing configuration
-keeps its intent. A budget is approximate: the store can overshoot by one
-session, and a request is never cut in half.
-
-### Legacy v1 rotation
-
-With `"file": "…/prompts.ndjson"`, the plugin keeps the single-file format. It
-rotates at 256 MiB by default: the current file becomes `<file>.1` and logging
-continues in a fresh file. Only one backup is kept, so the plugin uses roughly
-twice `rotateBytes`. This format repeats the whole history in every `assembled`
-record and, when HTTP capture is enabled, writes a second `http` record per
-request, so it grows faster than v2. The measured values below come from that
-format:
-
-| Measurement     | Value                                     |
-| --------------- | ----------------------------------------- |
-| Average record  | ~500 KB                                   |
-| Largest record  | 676 KB                                    |
-| Observed growth | 12 MB → 46 MB in 6 minutes of one session |
-
-`rotateBytes` is a rotation point, not a size cap. The size is read before every
-write, so two OpenCode processes sharing the same log still rotate at the point
-instead of both appending past it.
-
-```jsonc
-"options": {
-  "file": "/var/log/opencode-prompts.ndjson",
-  "rotateBytes": 1073741824,  // rotate at 1 GiB
-  // "rotateBytes": false     // never rotate: one file grows until the disk is full
-}
-```
+`diskBudget` is the total budget; `rotateBytes` remains a deprecated alias. A
+budget is approximate: the store can overshoot by one session, and a request is
+never cut in half.
 
 ### Monitor
 
-The v2 root defaults to the plugin state directory. Point `ROOT` at your
+The store root defaults to the plugin state directory. Point `ROOT` at your
 `directory` option if you changed it.
 
 ```sh
@@ -287,51 +261,26 @@ find "$ROOT/sessions" -name requests.ndjson | wc -l   # sessions
 du -sh "$ROOT"/sessions/* | sort -h | tail
 ```
 
-The legacy v1 file is a single path:
-
-```sh
-export LOG="$ROOT/prompts.ndjson"
-ls -lh "$LOG"*      # the current log and its .1 backup
-wc -l "$LOG"
-```
-
-```powershell
-# Windows (PowerShell), v1
-$LOG = "$env:LOCALAPPDATA\opencode\prompt-logger\prompts.ndjson"
-Get-Item "$LOG*"
-(Get-Content $LOG | Measure-Object -Line).Lines
-```
-
 ### Truncate
 
-The viewer exposes the same actions with a confirmation. For v2, **Delete
-session log** removes this session's directory and body blobs, and **Delete
-all** removes every session. For v1, **Truncate** empties the current file,
-**Delete backup** removes `<file>.1`, **Truncate all** does both, and **Rotate
-now** moves the current file to `<file>.1`.
+The viewer exposes the same actions with a confirmation: **Delete session log**
+removes this session's directory and body blobs, and **Delete all** removes
+every session.
 
 The shell commands below remain safe to run while OpenCode is up: the plugin
 only appends, and a deleted session directory is recreated by the next request.
 
 ```sh
-# v2: remove one session (use the encoded directory name from `ls`)
+# remove one session (use the encoded directory name from `ls`)
 rm -rf "$ROOT/sessions/ses_abc-0123456789abcdef"
 
-# v2: remove every session
+# remove every session
 rm -rf "$ROOT/sessions"
-
-# v1: empty the current log and keep the file
-truncate -s 0 "$LOG"
-
-# v1: free the current log and the rotated backup
-rm -f "$LOG" "$LOG.1"
 ```
 
 ```powershell
 # Windows (PowerShell)
 Remove-Item "$env:LOCALAPPDATA\opencode\prompt-logger\sessions" -Recurse -ErrorAction SilentlyContinue
-Clear-Content $LOG -ErrorAction SilentlyContinue
-Remove-Item $LOG, "$LOG.1" -ErrorAction SilentlyContinue
 ```
 
 ### Keep it small
@@ -340,41 +289,42 @@ Remove-Item $LOG, "$LOG.1" -ErrorAction SilentlyContinue
   in Desktop) or set `"enabled": false` when the investigation is over.
   Cheapest fix, and nothing else is written.
 - Leave HTTP bodies off (the default). Enable `"http": true` only while you
-  need the exact provider bytes: in v2 they are usually the largest part of the
-  store; in v1 the `http` record roughly doubles each request.
+  need the exact provider bytes: they are usually the largest part of the
+  store.
 - Lower `retention.maxTotalBytes`, `maxAgeDays` or `maxSessions`.
-- Point `directory` (or the legacy `file`) at a volume with room, not at a
-  small or memory-backed one.
-- The viewer index lives in memory only while a panel is open. The v2 writer
-  keeps hash sets for at most 32 sessions and the reader caches at most 8
-  message maps, so memory does not grow with the whole store.
+- Point `directory` at a volume with room, not at a small or memory-backed one.
+- The writer keeps hash sets for at most 32 sessions and the reader caches at
+  most 8 message maps, so memory does not grow with the whole store.
 
 ## Performance
 
 The writer is designed to add little to the model request path:
 
-- **v2** hashes each message once in memory before appending it, writes a
+- The writer hashes each message once in memory before appending it, writes a
   request line with hashes, and stores the HTTP body as a blob without
   decompressing it. Repeated messages are not written again. The writer keeps
   hash sets for at most 32 sessions; the reader caches at most 8 message maps.
   Content search is bounded by both bytes and time, and a five-second result
   cache keeps the live poll from rescanning the store.
-- **v1** does one `stat` and one append. Until a viewer first asks for entries,
-  it builds no index and schedules no event.
 - Once a viewer is open, a write only schedules a coalesced change notification.
   The viewer refreshes the first page and status at most every two seconds; a
   hidden panel does no polling.
-- A v2 `list` stats each session's `requests.ndjson` and reparses only a file
-  whose size changed. A warm v1 `list` reads **no bytes** from the log.
-- A record is read only when it is opened, capped at 2 MB. A v2 body is decoded
-  at that point; a binary or oversized body is truncated for display, never
-  loaded into the list. A v1 content search has a 2 s / 128 MB budget.
-- The v1 index is capped at 50,000 entries, the detail cache at 8 MB, and the UI
-  keeps at most 200 rows. Lists are 50 rows per page.
+- A `list` stats each session's `requests.ndjson` and reparses only a file whose
+  size changed.
+- A request is read only when it is opened, capped at 2 MB for the initial
+  view. An explicit **Load complete entry** (`Shift+E` in the TUI) can request
+  up to 16 MB; beyond that, the raw files are revealed instead. A body is
+  decoded at that point; a binary or oversized body is truncated for display,
+  never loaded into the list. The detail view previews each section at 16 KB
+  and expands it on demand.
+- A session whose shared message/system maps exceed 64 MB is read by streaming
+  only the requested hashes; its content search stays on metadata and HTTP
+  bodies and reports the skipped values.
+- The UI keeps at most 200 rows. Lists are 50 rows per page.
 
-`bun run bench --budget` checks the v1 scan, warm list, read and search ceilings
-against a synthetic log. `bun run bench --size 128` runs the same checks on a
-larger file.
+`bun run bench --budget` checks the warm list, read and search ceilings against
+a synthetic store. `bun run bench --size 128` runs the same checks on a larger
+store.
 
 ## Requirements
 
@@ -403,12 +353,12 @@ Or add the package to `opencode.json(c)` (project or
 }
 ```
 
-With no options the plugin is **enabled**, writes the v2 store to the per-user
-state directory of your OS (see the default paths in
-[Configuration](#configuration)), logs the HTTP body of every request, and keeps
-at most 256 MiB of sessions. The same package provides the TUI panel and the
-Desktop GUI; the TUI part loads automatically beside the server plugin, and
-Desktop reads its GUI from the background server that loads
+With no options the plugin is **enabled**, writes the per-session store to the
+per-user state directory of your OS (see the default paths in
+[Configuration](#configuration)), records assembled requests, leaves HTTP bodies
+off, and keeps at most 256 MiB of sessions. The same package provides the TUI
+panel and the Desktop GUI; the TUI part loads automatically beside the server
+plugin, and Desktop reads its GUI from the background server that loads
 `opencode.json(c)`.
 
 > This is a **server** plugin. Configure it in `opencode.json(c)`. If the TUI
@@ -428,7 +378,7 @@ Desktop reads its GUI from the background server that loads
         "directory": "/home/me/.local/state/opencode/prompt-logger",
         // Opt in to the exact provider bytes; off by default.
         "http": true,
-        "rotateBytes": 268435456,
+        "diskBudget": 268435456,
         "retention": { "maxAgeDays": 30, "maxSessions": 200 }
       }
     }
@@ -438,29 +388,20 @@ Desktop reads its GUI from the background server that loads
 
 | Option        | Type                  | Default               | Description                                                                                                                                     |
 | ------------- | --------------------- | --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| `enabled`     | boolean               | `true`                | `false` means no writes and no files. The viewer RPC stays active, so an existing store can still be inspected and logging turned back on.       |
-| `directory`   | string                | OS state directory    | v2 store root. One directory per session, with deduplicated messages and body blobs. A relative path is resolved against the project directory. |
-| `file`        | string                | —                     | Legacy v1 NDJSON destination. Setting it (without `directory`) selects the single-file format instead of v2.                                     |
+| `enabled`     | boolean               | `true`                | `false` means no writes and no store directory. The viewer RPC stays active, so an existing store can still be inspected and logging turned back on. |
+| `directory`   | string                | OS state directory    | Store root. One directory per session, with deduplicated messages and body blobs. A relative path is resolved against the project directory.     |
 | `http`        | boolean               | `false`               | Opt in to the raw provider body. `true` stores the exact bytes and links them to the assembled request; `false` records assembled requests only.  |
-| `rotateBytes` | number or false       | `268435456` (256 MiB) | v1: rotation point, with one `<file>.1` backup. v2: total retention budget unless `retention.maxTotalBytes` overrides it. `false` disables it.   |
-| `retention`   | object                | see below             | v2 only: `maxTotalBytes` (number or `false`), `maxAgeDays` (30), `maxSessions` (200).                                                           |
-| `maintenance` | boolean               | `true`                | Allow the viewer to delete sessions or truncate/rotate. `false` makes those actions read-only; `enabled` and `http` can still be changed.         |
+| `diskBudget`  | number or false       | `268435456` (256 MiB) | Total retention budget unless `retention.maxTotalBytes` overrides it. `false` disables the byte budget. `rotateBytes` is a deprecated alias.     |
+| `retention`   | object                | see below             | `maxTotalBytes` (number or `false`), `maxAgeDays` (30), `maxSessions` (200); see [Disk usage](#disk-usage).                                      |
+| `maintenance` | boolean               | `true`                | Allow the viewer to delete sessions. `false` makes those actions read-only; `enabled` and `http` can still be changed.                            |
 
-Default paths when neither `directory` nor `file` is set:
+Default paths when `directory` is not set:
 
-| OS      | v2 store root                                                                                                        |
+| OS      | Store root                                                                                                           |
 | ------- | -------------------------------------------------------------------------------------------------------------------- |
 | Windows | `%LOCALAPPDATA%\opencode\prompt-logger`                                                                              |
 | macOS   | `~/Library/Application Support/opencode/prompt-logger`                                                               |
 | Linux   | `$XDG_STATE_HOME/opencode/prompt-logger`, or `~/.local/state/opencode/prompt-logger` when `XDG_STATE_HOME` is unset |
-
-The legacy v1 file lives inside that root as `prompts.ndjson` by default. If
-`file` is set explicitly, the plugin keeps v1 at that path.
-
-> **Default storage changed.** A configuration with neither option now writes
-> the v2 store; an existing `file` option keeps the v1 file, so an older setup
-> continues to work unchanged. Set `file` to keep v1, or move to `directory` to
-> get deduplication, body blobs and retention.
 
 > **HTTP bodies are opt-in.** A configuration that does not set `http` records
 > assembled requests only. Set `"http": true` (or use the viewer switch) to keep
@@ -469,7 +410,7 @@ The legacy v1 file lives inside that root as `prompts.ndjson` by default. If
 
 ### Runtime overrides
 
-The viewer can change `enabled`, `http`, `rotateBytes` (the total disk budget),
+The viewer can change `enabled`, `http`, `diskBudget` (the total disk budget),
 `retention.maxAgeDays` and `retention.maxSessions` without a restart. Those
 choices are stored in the plugin's server-side storage, not written back to
 `opencode.json(c)`, and they take precedence:
@@ -480,10 +421,9 @@ viewer override  >  opencode.json(c) option  >  built-in default
 
 The settings page and the TUI settings dialog always show the effective value
 and its origin, and **Reset to configuration** removes every override. The
-storage path (`file`/`directory`) and `maintenance` are intentionally not
-overridable: changing the format or moving the store is a configuration
-decision, and `maintenance` is the guardrail that can forbid destructive
-actions on a shared server.
+storage path (`directory`) and `maintenance` are intentionally not
+overridable: moving the store is a configuration decision, and `maintenance` is
+the guardrail that can forbid destructive actions on a shared server.
 
 ## Enabling, disabling and uninstalling
 
@@ -499,7 +439,7 @@ Both ways below need a config reload: `opencode service restart`, or wait for
 the config watcher to reload it.
 
 **1. The `enabled` option (recommended).** The plugin stays installed and
-loaded: its hooks return immediately, it creates no file, and it writes
+loaded: its hooks return immediately, it creates no store directory, and it writes
 nothing. The viewer RPC remains available; the settings page can turn logging
 back on through a runtime override without editing the config.
 
@@ -542,12 +482,11 @@ opencode plugin remove opencode-prompt-logger
 
 Or remove the package entry from `plugins` in your `opencode.json(c)` and
 restart OpenCode. Then delete the store, which the plugin will not touch again
-(`rm -rf "$ROOT/sessions"` on v2, or `rm -f "$LOG" "$LOG.1"` for the legacy v1
-file; see [Truncate](#truncate) for how to set `$ROOT`/`$LOG`).
+(`rm -rf "$ROOT/sessions"`; see [Truncate](#truncate) for how to set `$ROOT`).
 
 ## Storage format
 
-### v2 per-session store (default)
+### Per-session store
 
 ```text
 <directory>/
@@ -570,56 +509,22 @@ body hash. The body blob keeps the compressed bytes; the viewer decompresses it
 when the record is opened. One body is capped at 32 MiB on the wire and 64 MiB
 after decompression to bound memory; the record is then marked as truncated.
 
-Retention removes whole session directories, so there is no `.1` backup in v2.
-Use `directory`, `retention`, and the viewer's delete actions.
+Retention removes whole session directories. Use `directory`, `retention`, and
+the viewer's delete actions.
 
-### Legacy v1 NDJSON
-
-Set `file` (without `directory`) to keep this format. Every line is one JSON
-object with an `at` ISO-8601 timestamp, a `type`, and the `kind` of the model
-request: `context`, `compaction`, `generate`, or `title`. After a rotation,
-`<file>.1` holds the previous file in the same format. The formats below
-describe this legacy file; the v2 store is not a single NDJSON stream.
-
-### `assembled`
-
-| Field       | Notes                                                        |
-| ----------- | ------------------------------------------------------------ |
-| `type`      | `"assembled"`                                                |
-| `kind`      | `context`, `compaction`, `generate`, or `title`              |
-| `sessionID` | Session that issued the request                              |
-| `agent`     | Absent on `title` requests                                   |
-| `model`     | `{ providerID, id, variant? }`                               |
-| `system`    | The assembled system prompt parts, in order                  |
-| `messages`  | The message array sent to the model                          |
-| `tools`     | Names of the available tools; `[]` on `title` requests       |
-
-### `http`
-
-| Field       | Notes                                                        |
-| ----------- | ------------------------------------------------------------ |
-| `type`      | `"http"`                                                     |
-| `kind`      | `primary`, `compaction`, `title`, or `generate`              |
-| `sessionID` | Session that issued the request                              |
-| `agent`     | Agent that issued the request                                |
-| `model`     | `{ providerID, id, variant? }`                               |
-| `url`       | Request URL                                                  |
-| `body`      | Decoded body as text; absent when the body is binary or could not be read |
-| `bodyBase64`| Raw bytes as base64 when the body is not UTF-8 text          |
-| `bodyEncoding` | `identity`, `gzip`, `deflate`, `br`, `zstd`, or `unknown` |
-| `contentType` | The request `content-type` header                          |
-| `bodyBytes` / `decodedBytes` | Wire size and decoded size                    |
-| `bodyHash`  | SHA-256 of the complete wire body                            |
-
-The v1 writer captures bodies as bytes, so a gzip body is no longer corrupted
-into UTF-8 replacement characters. Use the `body` field for text and
-`bodyBase64` for an exact binary copy.
+A request is reconstructed from the hashes when it is opened. The assembled
+payload is capped at 2 MB for the initial view: if the system prompt, messages
+and body do not fit, the response is marked as truncated and the request view
+says so. **Load complete entry** (Desktop) or `Shift+E` (TUI) requests up to
+16 MB; beyond that, the **Reveal request** and **Reveal body** actions open the stored
+files. A section that is longer than 16 KB is previewed and gets a
+**Show more** button; the TUI equivalent is `e`.
 
 ## RPC
 
 The package exports its contract as `opencode-prompt-logger/rpc`, so another
-plugin or a script can read the log through the OpenCode client without
-opening the file:
+plugin or a script can read the store through the OpenCode client without
+opening the files:
 
 ```ts
 import type { OpenCodeClient } from "@opencode/client"
@@ -632,205 +537,165 @@ function inspect(client: OpenCodeClient) {
 ```
 
 The definition is `PromptLogger`; the generated client returns schema-typed
-`unknown`, so `promptLogApi` is the one place that casts and clamps. The
-methods are `status`, `list`, `read`, `search`, `truncate`, `rotate`,
-`updateSettings` and `resetSettings`, plus the coalesced `changed` event.
-`status.format` is `v1` or `v2`. A v2 list entry carries an opaque `key` and a
-`cursor`; pass `key` to `read` and the last `cursor` to the next `list`. A v1
-`read` uses `offset` and `bytes` instead. `search` works on both formats: v2
-searches the system prompt, messages, HTTP bodies and metadata. `truncate
-("current")` on v2 requires `sessionID`. Limits live in `src/log/limits.ts` and
-apply on both sides: 50/200 rows, 2 MB per record, 2 s / 128 MB per search.
-`truncate` and `rotate` require `confirm: true`; `maintenance: false` returns
-`forbidden`.
+`unknown`, so `promptLogApi` is the one place that casts and clamps. The current
+contract is version 4. The methods are `status`, `list`, `read`, `search`,
+`truncate`, `updateSettings` and `resetSettings`, plus the coalesced `changed`
+event.
+A list entry carries an opaque `key` and a `cursor`; pass `key` to `read` and
+the last `cursor` to the next `list`. `search` covers the system prompt,
+messages, HTTP bodies and metadata. `truncate("current")` requires `sessionID`;
+`truncate("all")` removes every session. Limits live in `src/log/limits.ts` and
+apply on both sides: 50/200 rows, 2 MB per preview read, 16 MB for an explicit
+full read, 2 s / 128 MB per search.
+`truncate` requires `confirm: true`; `maintenance: false` returns `forbidden`.
+`read` takes `key` and an optional `maxBytes`: omit it for the 2 MB preview, or
+ask for up to 16 MB for an explicit full read. The response carries
+`moreAvailable` and `fullBytes` so a viewer knows whether loading more can help.
 
-## Analysing the log with jq
+## Analysing the store
 
-The examples use the **legacy v1 file** and `$LOG`, the path you configured —
-set it as shown in [Monitor](#monitor). Add `.1` to read the rotated copy too
-(`cat "$LOG.1" "$LOG"`). Records are one JSON object per line, so `jq -c` keeps
-them on a single line — that matters whenever you pipe into `tail`.
+The store is not one JSON object per request. `requests.ndjson` is the index;
+the system prompt and the messages live in `systems.ndjson` and
+`messages.ndjson` and are referenced by hash. The examples below are POSIX
+shell (Linux, macOS, WSL, or Git Bash on Windows). On Windows, install `jq` with
+`winget install jqlang.jq`.
 
-For v2, read `requests.ndjson` for metadata, then join the hashes against
-`messages.ndjson` and `systems.ndjson` in the same session directory. Body blobs
-are raw bytes: `bodies/<sha256>.bin` may be gzip, so decode it with
-`gunzip -c` when the `http` line says `bodyEncoding: "gzip"`.
+```sh
+export ROOT="$HOME/.local/state/opencode/prompt-logger"   # Linux default
+# export ROOT="$HOME/Library/Application Support/opencode/prompt-logger"  # macOS
+# export ROOT="$LOCALAPPDATA/opencode/prompt-logger"                     # Windows
 
-These are POSIX shell examples (Linux, macOS, WSL, or Git Bash on Windows).
-On Windows, install `jq` with `winget install jqlang.jq`.
+SESSION=$(ls -t "$ROOT/sessions" | head -1)
+REQ="$ROOT/sessions/$SESSION/requests.ndjson"
+SYS="$ROOT/sessions/$SESSION/systems.ndjson"
+MSG="$ROOT/sessions/$SESSION/messages.ndjson"
+```
 
 ### Overview
 
 ```sh
-# records per type and kind
-jq -r '[.type, .kind] | join("/")' "$LOG" | sort | uniq -c
+# requests per type and kind
+jq -r '[.type, .kind] | join("/")' "$REQ" | sort | uniq -c
 
-# largest records first: type, kind, size in characters
-jq -r '[.type, .kind, (tostring | length)] | @tsv' "$LOG" |
-  sort -k3 -rn | head
+# largest logical requests first: type, kind, bytes
+jq -r '[.type, .kind, .bytes] | @tsv' "$REQ" | sort -k3 -rn | head
 
-# how many requests a session produced
-jq -r '[.sessionID, .type] | @tsv' "$LOG" | sort | uniq -c
+# one session's timeline
+jq -c '{ at, type, kind }' "$REQ"
 ```
 
 ### System prompt
 
+An assembled request stores only `systemHash`; join it against `systems.ndjson`.
+
 ```sh
 # the system prompt of the last agent-loop request
-jq -c 'select(.type == "assembled" and .kind == "context")' "$LOG" |
-  tail -1 | jq -r '.system[]?.text'
+HASH=$(jq -r 'select(.type == "assembled" and .kind == "context") | .systemHash' "$REQ" | tail -1)
+jq -r --arg hash "$HASH" 'select(.hash == $hash) | .system[]?.text' "$SYS"
 
 # its size in characters
-jq -c 'select(.type == "assembled" and .kind == "context")' "$LOG" |
-  tail -1 | jq '[.system[]?.text // ""] | join("\n") | length'
+jq -r --arg hash "$HASH" 'select(.hash == $hash) | [.system[]?.text // ""] | join("\n") | length' "$SYS"
 
 # did an instruction file reach the model?
-jq -c 'select(.type == "assembled")' "$LOG" |
-  grep -c 'AGENTS.md'
-```
-
-To diff two moments (before and after a config change), extract into files and
-compare:
-
-```sh
-jq -c 'select(.type == "assembled" and .kind == "context")' "$LOG" |
-  tail -1 | jq -r '.system[]?.text' > after.txt
-diff -u before.txt after.txt
+jq -r --arg hash "$HASH" 'select(.hash == $hash) | .system[]?.text' "$SYS" | grep -c 'AGENTS.md'
 ```
 
 ### Skills
 
 A loaded skill is advertised inside the assembled system prompt as an
-`<id>name</id>` entry, next to the file-backed instruction blocks. So "did a
-skill reach the model?" is a system-prompt question and reuses the
-last-context-record pattern from [System prompt](#system-prompt). Keep the two
-filters straight: `assembled` + `context` is what OpenCode built, and `http` +
-`primary` is the raw body of that same agent loop — the request kinds are named
-differently on the two record types.
+`<id>name</id>` entry. Reuse the system-prompt join above:
 
 ```sh
-# set the skill you are checking
 skill=handoff
-
-# was it advertised in the last agent-loop system prompt?
-jq -c 'select(.type == "assembled" and .kind == "context")' "$LOG" |
-  tail -1 | jq -r '[.system[].text] | join("\n")' |
-  grep -qF "<id>$skill</id>" &&
-  echo "advertised in the last system prompt" ||
+HASH=$(jq -r 'select(.type == "assembled" and .kind == "context") | .systemHash' "$REQ" | tail -1)
+if jq -r --arg hash "$HASH" 'select(.hash == $hash) | .system[]?.text' "$SYS" |
+  grep -qF "<id>$skill</id>"; then
+  echo "advertised in the last system prompt"
+else
   echo "NOT in the last system prompt"
-
-# list everything that was advertised
-jq -c 'select(.type == "assembled" and .kind == "context")' "$LOG" |
-  tail -1 | jq -r '[.system[].text] | join("\n")' |
-  grep -oP '(?<=<id>)[^<]+(?=</id>)'
+fi
 ```
 
-`grep -oP` is GNU grep, available on Linux and WSL. macOS ships BSD grep, which
-has no `-P`; use `ggrep` from Homebrew, or the portable jq form
-`jq -r '[.system[].text] | join("\n") | scan("<id>([^<]+)</id>")[0]'`.
-
-Then check the request that was actually sent:
-
-```sh
-# the same check against the provider payload for that agent loop
-jq -c 'select(.type == "http" and .kind == "primary")' "$LOG" |
-  tail -1 | jq -r '.body | fromjson | .messages[0].content' |
-  grep -qF "<id>$skill</id>" &&
-  echo "advertised in the request that was sent" ||
-  echo "NOT in the request that was sent"
-```
-
-`.body` is text, so `fromjson` parses it first. `.messages[0].content` is the
-system message on the **chat/completions** protocol; on the **responses**
-protocol there is no `messages` array and the system prompt is `.instructions`
-— detect the protocol as shown in [Raw HTTP bodies](#raw-http-bodies).
-Cross-checking the two records is how you catch a skill that OpenCode assembled
-but the provider never received.
+The raw body is a separate `http` line linked by `requestID`; see
+[Raw HTTP bodies](#raw-http-bodies).
 
 ### Messages and tools
 
 ```sh
 # message count of the last agent-loop request
-jq -c 'select(.type == "assembled" and .kind == "context")' "$LOG" |
-  tail -1 | jq '.messages | length'
+jq -r 'select(.type == "assembled" and .kind == "context") | .messages' "$REQ" | tail -1
 
-# roles across the whole log
-jq -r '.messages[]?.role // empty' "$LOG" | sort | uniq -c
-
-# transcript size per request
-jq -r 'select(.type == "assembled") | [.at, (.messages | tostring | length)] | @tsv' \
-  "$LOG"
+# expand the message hashes of that request, in order
+jq -c 'select(.type == "assembled" and .kind == "context") | .messageHashes' "$REQ" |
+  tail -1 |
+  jq -r '.[]' |
+  while read -r hash; do
+    jq -c --arg hash "$hash" 'select(.hash == $hash) | .message' "$MSG"
+  done
 
 # tools offered in the last agent-loop request
-jq -c 'select(.type == "assembled" and .kind == "context")' "$LOG" |
-  tail -1 | jq -r '.tools | join(", ")'
-
-# how the tool set changed over the session
-jq -c 'select(.type == "assembled") | { at, tools }' "$LOG" | tail -20
+jq -c 'select(.type == "assembled" and .kind == "context") | .tools' "$REQ" | tail -1
 ```
+
+The message loop is fine for a quick inspection. For a large session, load the
+map once (`jq -s 'map({key: .hash, value: .message}) | from_entries' "$MSG"`)
+and join in a single `jq` invocation.
 
 ### Raw HTTP bodies
 
 ```sh
-# last body sent to the provider, pretty-printed
-jq -c 'select(.type == "http")' "$LOG" |
-  tail -1 | jq -r '.body' | jq .
+# the last body sent to the provider
+LINE=$(jq -c 'select(.type == "http")' "$REQ" | tail -1)
+HASH=$(printf '%s' "$LINE" | jq -r '.bodyHash')
+ENC=$(printf '%s' "$LINE" | jq -r '.bodyEncoding')
+printf '%s' "$LINE" | jq -r '.url'
+case "$ENC" in
+  gzip)     gunzip -c "$ROOT/sessions/$SESSION/bodies/$HASH.bin" | jq . ;;
+  deflate)  python3 -c 'import sys,zlib; sys.stdout.buffer.write(zlib.decompress(sys.stdin.buffer.read()))' \
+              < "$ROOT/sessions/$SESSION/bodies/$HASH.bin" | jq . ;;
+  *)        jq . < "$ROOT/sessions/$SESSION/bodies/$HASH.bin" ;;
+esac
 
 # requests per endpoint
-jq -r 'select(.type == "http") | .url' "$LOG" | sort | uniq -c
-
-# which protocol each body was lowered to (chat completions vs responses)
-jq -r 'select(.type == "http") | .body' "$LOG" |
-  jq -r 'if has("messages") then "chat/completions" elif has("input") then "responses" else "unknown" end' |
-  sort | uniq -c
-
-# reasoning settings sent to the model
-jq -r 'select(.type == "http") | .body' "$LOG" |
-  jq -r 'if has("reasoning") then (.reasoning | tostring) else empty end' | sort | uniq -c
+jq -r 'select(.type == "http") | .url' "$REQ" | sort | uniq -c
 ```
+
+Brotli and zstd bodies need `brotli -d` or `zstd -d`; the blob is stored exactly
+as it went on the wire.
 
 ### Sessions, agents, and models
 
 ```sh
-# lines per session
-jq -r '.sessionID' "$LOG" | sort | uniq -c | sort -rn | head
+# requests per session
+jq -r '.sessionID' "$REQ" | sort | uniq -c | sort -rn | head
 
 # requests per model
-jq -r '.model | if . == null then "unknown" else (.providerID + "/" + .id) end' \
-  "$LOG" | sort | uniq -c
+jq -r '.model | if . == null then "unknown" else (.providerID + "/" + .id) end' "$REQ" |
+  sort | uniq -c
 
 # requests per agent
-jq -r '.agent // "unknown"' "$LOG" | sort | uniq -c
-
-# timeline of one session
-jq -c 'select(.sessionID == "ses_…") | { at, type, kind }' "$LOG"
+jq -r '.agent // "unknown"' "$REQ" | sort | uniq -c
 
 # everything recorded in one hour
-jq -c 'select(.at >= "2026-09-25T17:00:00" and .at < "2026-09-25T18:00:00")' \
-  "$LOG"
+jq -c 'select(.at >= "2026-09-25T17:00:00" and .at < "2026-09-25T18:00:00")' "$REQ"
 ```
 
 ### Searching and exporting
 
 ```sh
-# any record mentioning a string, anywhere in the payload
-jq -c 'select(tostring | contains("opencode-branch-guard"))' "$LOG"
+# any request metadata mentioning a string
+rg -n 'opencode-branch-guard' "$ROOT"/sessions/*/requests.ndjson
 
-# faster on very large files: search the raw lines first, then parse one line
-grep -n 'opencode-branch-guard' "$LOG" | head -5
+# the shared message map mentions it too
+rg -n 'opencode-branch-guard' "$ROOT"/sessions/*/messages.ndjson
 
-# keep only the assembled records (drops the duplicate payloads)
-jq -c 'select(.type == "assembled")' "$LOG" > assembled.ndjson
-
-# keep only the most recent 1000 records
-tail -1000 "$LOG" > recent.ndjson
-
-# records of one session, ready to share after redacting
-jq -c 'select(.sessionID == "ses_…")' "$LOG" > one-session.ndjson
+# keep only the assembled request lines of one session
+jq -c 'select(.type == "assembled")' "$REQ" > assembled.ndjson
 ```
 
-`jq` reads the file line by line, so it stays usable on large logs. For a
-first pass over a multi-hundred-MB file, `grep` or `rg` is faster.
+Body blobs may be gzip/brotli, so `rg` cannot search them as text. Use the
+viewer, or decompress the blob first. `jq` reads `requests.ndjson` line by line,
+so it stays usable on large sessions; `rg` is faster for a first pass.
 
 ## Verify
 
@@ -849,17 +714,18 @@ After configuring, restart OpenCode and check:
    another prompt; `opencode plugin list` still lists the plugin.
 6. With a small `"retention": { "maxTotalBytes": … }` or `maxSessions`, old
    session directories disappear on the next prune (shortly after startup, then
-   hourly). With the legacy `"file"` option, a small `"rotateBytes"` produces a
-   `<file>.1` copy at the rotation point instead.
+   hourly).
 7. From TUI **Home**, open the command palette and run **Prompt logger
    settings**: the global page opens with the settings dialog, so logging can
    be enabled before a session exists. `Esc` returns Home.
 8. In a session, `/prompt-log` opens the panel, lists the requests and opens
-   one; `Esc` closes it. The settings dialog (`c`) changes a runtime option and
-   **Reset to configuration** restores the config value.
+   one; `Esc` closes it. Press `e` on a long section to expand it; press
+   `Shift+E` when the request itself is truncated at 2 MB. The settings
+   dialog (`c`) changes a runtime option and **Reset to configuration** restores
+   the config value.
 9. In Desktop, the session-header **Prompt log** button, the **Prompt log**
    side tab, the **+** menu and the palette command all open the panel; the
-   **Prompt logger** settings page shows the path, size, index, warnings and
+   **Prompt logger** settings page shows the path, size, cache, warnings and
    maintenance. The palette commands work on Home without a session.
    If the desktop GUI API is not available in your app version, the TUI panel
    and the store are unaffected.
@@ -888,34 +754,34 @@ running the old feature map.
 ```sh
 bun install
 bun run typecheck   # server, TUI and GUI type checks
-bun test            # unit, integration, performance invariants and bundle tests
+bun test            # unit, integration and bundle tests
 bun run build       # dist server/TUI bundles, declarations and the GUI CJS
 bun run check:package
 bun run bench       # performance harness; add --budget to enforce ceilings
-bun run demo        # generate a synthetic log for manual QA
+bun run demo        # generate a synthetic store for manual QA
 ```
 
-- `src/core.ts` — options, v1 record building, and the append-only NDJSON
-  writer. It reads the current size before each write, rotates to `<file>.1`,
-  creates the file `0600` and the plugin directory `0700`, and reports a write
-  error without ever breaking a model request.
+- `src/core.ts` — options, hook event types, the enabled/HTTP predicates and the
+  disk-budget resolution.
 - `src/log/body.ts` — lossless request-body capture: raw bytes, compression
   detection, SHA-256, bounded decompression, UTF-8 text or base64.
-- `src/log/v2.ts` — the v2 per-session store: deduplicating writer, request
-  index, reconstructed reads, body blobs, bounded caches and retention.
-- `src/log/` — the v1 reader: path hardening, the incremental head parser, the
-  lazy in-memory index, bounded `list`/`read`/`search`, the maintenance
-  operations, and the terminal sanitizer. Every limit is shared with the RPC
-  and the clients through `limits.ts`.
+- `src/log/v2.ts` — the per-session store: deduplicating writer, request cache,
+  reconstructed reads, body blobs, bounded caches and retention.
+- `src/log/paths.ts` — the default store root, path resolution, permissions and
+  the warnings the UI shows.
+- `src/log/sanitize.ts` — the terminal sanitizer and its truncation flag.
+- `src/log/errors.ts` / `src/log/limits.ts` / `src/log/types.ts` — the shared
+  error type, limits and data contracts.
 - `src/rpc.ts` / `src/rpc-client.ts` — the JSON Schema contract and the typed
   client wrapper used by both viewers.
 - `src/settings.ts` — runtime overrides, precedence and validation.
 - `src/index.ts` — the server plugin: hooks always registered and gated by the
   effective settings, the writer, the viewer RPC and the coalesced change event.
 - `src/tui.tsx` / `src/tui-panel/` — the TUI entry, session panel, keymap and
-  record view.
+  request view.
 - `src/gui.tsx` / `src/gui/` — the desktop panel, settings page and styles.
-- `src/view-model.ts` — formatting and record sections shared by both viewers.
+- `src/view-model.ts` — formatting and request sections shared by both viewers,
+  including the per-section preview and its expandable text.
 - `scripts/build.ts` — Bun builds the server, TUI and RPC entries into
   `.dist-build`, TypeScript emits the declarations, Vite writes the single
   `gui-experimental.cjs`, and the complete tree is swapped into `dist` in one

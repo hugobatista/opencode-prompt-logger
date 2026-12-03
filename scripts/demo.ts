@@ -1,22 +1,26 @@
 /**
- * Generate a realistic prompt log for manual QA and screenshots.
+ * Generate a realistic prompt store for manual QA and screenshots.
  *
  *   bun run demo
- *   bun run demo -- --file /tmp/opencode/prompts.ndjson --records 60
+ *   bun run demo -- --directory /tmp/opencode/prompt-logger-demo --requests 60
  *
- * The log includes assembled prompts, HTTP bodies, ANSI escapes, a very large
- * record, a malformed line and CRLF content, so the viewer's limits and the
- * terminal sanitizer are exercised by hand as well as by the unit tests.
+ * The store includes assembled prompts, paired HTTP bodies, ANSI escapes, a
+ * very large request that hits the 2 MB read budget and enough messages to
+ * exercise the 16 KB section preview.
  */
-import { mkdirSync, writeFileSync } from "node:fs"
-import { dirname, join, resolve } from "node:path"
+import { mkdtempSync } from "node:fs"
 import { tmpdir } from "node:os"
+import { join, resolve } from "node:path"
+import { createV2Writer } from "../src/log/v2"
 
 const args = process.argv.slice(2)
-const fileArg = args.indexOf("--file")
-const recordsArg = args.indexOf("--records")
-const file = fileArg === -1 ? join(tmpdir(), "prompt-logger-demo", "prompts.ndjson") : resolve(args[fileArg + 1] ?? "")
-const records = recordsArg === -1 ? 40 : Math.max(1, Math.min(500, Number.parseInt(args[recordsArg + 1] ?? "40", 10) || 40))
+const directoryArg = args.indexOf("--directory")
+const requestsArg = args.indexOf("--requests")
+const root =
+  directoryArg === -1
+    ? mkdtempSync(join(tmpdir(), "prompt-logger-demo-"))
+    : resolve(args[directoryArg + 1] ?? "")
+const requests = requestsArg === -1 ? 40 : Math.max(1, Math.min(500, Number.parseInt(args[requestsArg + 1] ?? "40", 10) || 40))
 
 const models = [
   { providerID: "anthropic", id: "claude-sonnet-4-6" },
@@ -26,72 +30,65 @@ const models = [
 const demoModel = { providerID: "anthropic", id: "claude-sonnet-4-6" }
 const agents = ["plan", "build", "review"]
 
-function at(index: number): string {
-  return new Date(Date.UTC(2026, 11, 1, 10, 0, index)).toISOString()
-}
-
 function systemPrompt(index: number): string {
   return [
     "# Agent instructions",
     "You are a careful coding agent.",
     `\x1b[31mThis line carries an ANSI colour sequence so the viewer must strip it.\x1b[0m`,
     index % 5 === 0 ? "This record also carries a bidi control: \u202e spoofed" : "",
-    "x".repeat(index % 7 === 0 ? 12_000 : 400),
+    "x".repeat(index % 7 === 0 ? 30_000 : 400),
   ]
     .filter(Boolean)
     .join("\n\n")
 }
 
-const lines: string[] = []
-for (let index = 0; index < records; index++) {
+const writer = createV2Writer(root, {
+  onError: (error) => {
+    throw error
+  },
+})
+
+for (let index = 0; index < requests; index++) {
   const model = models[index % models.length] ?? demoModel
   const sessionID = `ses_demo_${index % 5}`
   const agent = agents[index % agents.length]
+  // The first request is deliberately larger than the 2 MB read budget; it
+  // shows the truncation warning and the Reveal action.
+  const huge = index === 0 ? 2_300_000 : 0
+  writer.writeAssembled("context", {
+    sessionID,
+    agent,
+    model,
+    system: [{ type: "text", text: systemPrompt(index) }],
+    messages: [
+      { role: "user", content: "Explain why the skill did not reach the model." },
+      { role: "assistant", content: "The request body is below." },
+      { role: "tool", content: "y".repeat(huge) },
+    ],
+    tools: { read: {}, write: {}, shell: {}, edit: {} },
+  })
+
   if (index % 2 === 0) {
-    lines.push(
-      JSON.stringify({
-        at: at(index),
-        type: "assembled",
-        kind: "context",
-        sessionID,
-        agent,
-        model,
-        system: [{ type: "text", text: systemPrompt(index) }],
-        messages: [
-          { role: "user", parts: [{ type: "text", text: "Explain why the skill did not reach the model." }] },
-          { role: "assistant", parts: [{ type: "text", text: "The request body is below." }] },
-        ],
-        tools: ["read", "write", "shell", "edit"],
-      }) + "\n",
-    )
-  } else {
-    lines.push(
-      JSON.stringify({
-        at: at(index),
-        type: "http",
-        kind: index % 10 === 1 ? "title" : "primary",
-        sessionID,
-        agent,
-        model,
-        url: "https://api.example.com/v1/messages",
-        body: JSON.stringify({
-          model: model.id,
-          messages: [{ role: "user", content: `A raw HTTP body with a tool result: ${"y".repeat(index % 9 === 0 ? 20_000 : 300)}` }],
-          tools: [{ name: "read" }, { name: "write" }],
-        }),
-      }) + "\n",
-    )
+    const body = JSON.stringify({
+      model: model.id,
+      messages: [{ role: "user", content: `A raw HTTP body with a tool result: ${"y".repeat(index % 9 === 0 ? 20_000 : 300)}` }],
+      tools: [{ name: "read" }, { name: "write" }],
+    })
+    await writer.writeHttp({
+      sessionID,
+      agent,
+      model,
+      kind: "primary",
+      request: new Request("https://api.example.com/v1/messages", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body,
+      }),
+    })
   }
 }
 
-// A malformed line and a CRLF line, so the viewer's fallback paths are visible.
-lines.push('{"type":"assembled","kind":"context","sessionID":"ses_broken"\n')
-lines.push(JSON.stringify({ at: at(records), type: "http", kind: "generate", sessionID: "ses_crlf", agent: "build", model: demoModel, url: "", body: "" }) + "\r\n")
-
-mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
-writeFileSync(file, lines.join(""), { mode: 0o600 })
-
-console.log(`wrote ${lines.length} lines to ${file}`)
+console.log(`wrote ${requests} requests to ${root}`)
 console.log("")
 console.log("Point the plugin at it, for example:")
 console.log(
@@ -100,7 +97,7 @@ console.log(
       plugins: [
         {
           package: "opencode-prompt-logger",
-          options: { enabled: true, file, http: true, rotateBytes: 268435456 },
+          options: { enabled: true, directory: root, http: true, diskBudget: 268435456 },
         },
       ],
     },

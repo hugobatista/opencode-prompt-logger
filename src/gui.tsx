@@ -128,7 +128,7 @@ export default Plugin.define({
             keywords: "http body request gzip provider",
           },
           {
-            id: "rotate",
+            id: "budget",
             title: "Retention budget",
             description: "Total disk budget; oldest sessions are removed first",
             keywords: "retention budget rotate bytes size storage age sessions",
@@ -158,14 +158,14 @@ export default Plugin.define({
             keywords: "size disk usage bytes",
           },
           {
-            id: "index",
-            title: "Request index",
-            description: "Indexed model requests and scan state",
-            keywords: "index requests records scan",
+            id: "cache",
+            title: "Request cache",
+            description: "Cached requests and the last store scan",
+            keywords: "index cache requests records scan",
           },
           {
             id: "maintenance",
-            title: "Delete and truncate actions",
+            title: "Delete actions",
             description: "Whether destructive actions are allowed",
             keywords: "maintenance read-only delete",
           },
@@ -176,7 +176,7 @@ export default Plugin.define({
             keywords: "reset overrides config",
           },
           {
-            id: "truncate-all",
+            id: "delete-all",
             title: "Delete all session logs",
             description: "Remove every session and body blob",
             keywords: "delete clear all sessions",

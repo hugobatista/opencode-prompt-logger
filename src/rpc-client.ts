@@ -8,7 +8,6 @@ import {
   type ReadRequest,
   type ReadResponse,
   type ResetSettingsResponse,
-  type RotateResponse,
   type SearchRequest,
   type SearchResponse,
   type StatusResponse,
@@ -20,11 +19,10 @@ import {
   MAX_SEARCH_RESULTS,
   boundedString,
   clampInteger,
-  clampMaxBytes,
   clampPage,
+  clampReadBytes,
   clampSearchBytes,
   clampSearchMs,
-  normalizeSource,
 } from "./log/limits"
 
 export type RpcLocation = { readonly directory?: string }
@@ -59,7 +57,7 @@ export function promptLogApi(client: OpenCodeClient, location?: RpcLocation) {
       return rpc.search(clampSearch(input), options(signal)) as Promise<SearchResponse>
     },
 
-    truncate(target: "current" | "backup" | "all", sessionID?: string): Promise<TruncateResponse> {
+    truncate(target: "current" | "all", sessionID?: string): Promise<TruncateResponse> {
       return rpc.truncate(
         {
           target,
@@ -68,10 +66,6 @@ export function promptLogApi(client: OpenCodeClient, location?: RpcLocation) {
         },
         options(),
       ) as Promise<TruncateResponse>
-    },
-
-    rotate(): Promise<RotateResponse> {
-      return rpc.rotate({ confirm: true }, options()) as Promise<RotateResponse>
     },
 
     updateSettings(input: UpdateSettingsRequest): Promise<UpdateSettingsResponse> {
@@ -114,31 +108,22 @@ function filtersOf(input: ListRequest | SearchRequest): Partial<ListRequest> {
 function clampList(input: ListRequest): ListRequest {
   return {
     ...filtersOf(input),
-    ...(input.source === undefined ? {} : { source: normalizeSource(input.source) }),
     ...(boundedString(input.query, 200) === undefined ? {} : { query: boundedString(input.query, 200) }),
     limit: clampPage(input.limit),
-    ...(input.before === undefined || !Number.isFinite(input.before)
-      ? {}
-      : { before: Math.max(0, Math.floor(input.before)) }),
     ...(boundedString(input.cursor, 400) === undefined ? {} : { cursor: boundedString(input.cursor, 400) }),
   }
 }
 
 function clampRead(input: ReadRequest): ReadRequest {
-  const key = boundedString(input.key, 300)
   return {
-    ...(input.source === undefined ? {} : { source: normalizeSource(input.source) }),
-    ...(key === undefined ? {} : { key }),
-    offset: clampInteger(input.offset, 0, Number.MAX_SAFE_INTEGER, 0),
-    bytes: clampInteger(input.bytes, 1, Number.MAX_SAFE_INTEGER, 1),
-    maxBytes: clampMaxBytes(input.maxBytes),
+    key: boundedString(input.key, 300) ?? "",
+    maxBytes: clampReadBytes(input.maxBytes),
   }
 }
 
 function clampSearch(input: SearchRequest): SearchRequest {
   return {
     ...filtersOf(input),
-    ...(input.source === undefined ? {} : { source: normalizeSource(input.source) }),
     query: (input.query ?? "").trim().slice(0, 500),
     limit: clampInteger(input.limit, 1, MAX_SEARCH_RESULTS, 50),
     ignoreCase: input.ignoreCase === true,

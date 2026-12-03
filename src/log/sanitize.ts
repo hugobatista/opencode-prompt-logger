@@ -7,7 +7,13 @@
  *
  * The raw record is never modified; this is a display-only transformation.
  */
-export function sanitizeTerminal(input: string, limit = 64_000): string {
+export type SanitizedText = {
+  readonly text: string
+  /** True when `limit` cut the input; the text carries a visible marker. */
+  readonly truncated: boolean
+}
+
+export function sanitizeTerminalInfo(input: string, limit = 64_000): SanitizedText {
   const parts: string[] = []
   let length = 0
   let truncated = false
@@ -75,8 +81,12 @@ export function sanitizeTerminal(input: string, limit = 64_000): string {
   }
 
   const text = parts.join("")
-  if (truncated) return `${text.slice(0, limit)}\n… [truncated]`
-  return text
+  if (truncated) return { text: `${text.slice(0, limit)}\n… [truncated]`, truncated: true }
+  return { text, truncated: false }
+}
+
+export function sanitizeTerminal(input: string, limit = 64_000): string {
+  return sanitizeTerminalInfo(input, limit).text
 }
 
 /** Skip one escape sequence and return the position after it. */

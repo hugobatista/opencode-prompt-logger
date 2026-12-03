@@ -1,63 +1,55 @@
 import { Rpc } from "@opencode/plugin/rpc"
 import type { EffectiveSettings, SettingOrigin, SettingsOverrides } from "./settings"
-import type { IndexState, LogSource, LogSummary } from "./log/types"
-import type { SearchMatch } from "./log/read"
-import type { TruncateTarget } from "./log/maintain"
+import type { LogSummary, SearchMatch } from "./log/types"
 
-export const CONTRACT_VERSION = 2
+export const CONTRACT_VERSION = 4
 
-export type FileStatusView = {
+export type StoreStatusView = {
   readonly path: string
   readonly exists: boolean
   readonly bytes: number
   readonly mtimeMs: number | null
-  readonly regular: boolean
+  /** True when the store root is a directory. */
+  readonly directory: boolean
   readonly symlink: boolean
   readonly mode: number | null
   readonly directoryMode: number | null
   readonly warnings: readonly string[]
 }
 
-export type IndexView = {
-  readonly armed: boolean
-  readonly state: IndexState
-  readonly entries: number
-  readonly scannedTo: number
-  readonly size: number
-  readonly capped: boolean
+export type CacheView = {
+  readonly requests: number
+  readonly requestBytes: number
   readonly lastScanMs: number
   readonly error: string | null
 }
 
 export type StatusResponse = {
   readonly version: number
-  readonly format: "v1" | "v2"
-  readonly file: FileStatusView
-  readonly backup: FileStatusView
+  readonly store: StoreStatusView
   readonly settings: {
     readonly enabled: { readonly value: boolean; readonly origin: SettingOrigin }
     readonly http: { readonly value: boolean; readonly origin: SettingOrigin }
-    readonly rotateBytes: { readonly value: number; readonly origin: SettingOrigin }
-    readonly file: { readonly value: string; readonly origin: "config" | "default" }
+    readonly diskBudget: { readonly value: number; readonly origin: SettingOrigin }
+    readonly directory: { readonly value: string; readonly origin: "config" | "default" }
     readonly maintenance: boolean
     /** Runtime retention age limit in days (0 = unlimited). */
     readonly retentionMaxAgeDays: { readonly value: number; readonly origin: SettingOrigin }
     /** Runtime session-count limit (0 = unlimited). */
     readonly retentionMaxSessions: { readonly value: number; readonly origin: SettingOrigin }
-    /** Effective v2 retention policy. `null` means unlimited. */
+    /** Effective retention policy. `null` means unlimited. */
     readonly retention: {
       readonly maxTotalBytes: number | null
       readonly maxAgeDays: number
       readonly maxSessions: number | null
     }
   }
-  readonly index: IndexView
+  readonly cache: CacheView
   readonly lastWriteAt: string | null
   readonly lastWriteError: { readonly at: string; readonly code?: string; readonly message: string } | null
 }
 
 export type ListRequest = {
-  readonly source?: LogSource
   readonly sessionID?: string
   readonly type?: string
   readonly kind?: string
@@ -65,38 +57,35 @@ export type ListRequest = {
   readonly model?: string
   readonly query?: string
   readonly limit?: number
-  readonly before?: number
   readonly cursor?: string
 }
 
 export type ListResponse = {
   readonly entries: readonly LogSummary[]
   readonly hasMore: boolean
-  readonly indexing: boolean
-  readonly capped: boolean
   readonly records: number
-  readonly scannedTo: number
-  readonly size: number
   readonly error: string | null
-  readonly warnings: readonly string[]
 }
 
 export type ReadRequest = {
-  readonly source?: LogSource
-  readonly key?: string
-  readonly offset?: number
-  readonly bytes?: number
+  /** Opaque v2 request key from the list. */
+  readonly key: string
+  /**
+   * Read budget in bytes. Omit for the preview budget; an explicit
+   * "load complete entry" may ask for up to `MAX_FULL_RECORD_BYTES`.
+   */
   readonly maxBytes?: number
 }
 
 export type ReadResponse = {
-  readonly record: unknown | null
-  readonly raw?: string
+  readonly record: unknown
   readonly bytes: number
   readonly truncated: boolean
-  readonly stale: boolean
-  readonly parseError: boolean
-  /** Concrete v2 files backing this record, for "Reveal" actions. */
+  /** A larger `maxBytes` could return more of the same request. */
+  readonly moreAvailable?: boolean
+  /** Logical size of the complete request, including the decoded body. */
+  readonly fullBytes?: number
+  /** Concrete files backing this record, for "Reveal" actions. */
   readonly paths?: {
     readonly session?: string
     readonly requests?: string
@@ -105,7 +94,6 @@ export type ReadResponse = {
 }
 
 export type SearchRequest = {
-  readonly source?: LogSource
   readonly sessionID?: string
   readonly type?: string
   readonly kind?: string
@@ -121,16 +109,16 @@ export type SearchRequest = {
 export type SearchResponse = {
   readonly matches: readonly SearchMatch[]
   readonly partial: boolean
-  readonly indexing: boolean
   readonly scannedBytes: number
   readonly skipped: number
-  readonly capped: boolean
   readonly error: string | null
 }
 
+export type TruncateTarget = "current" | "all"
+
 export type TruncateRequest = {
   readonly target: TruncateTarget
-  /** v2: the session whose directory is deleted by `current`. */
+  /** The session whose directory is deleted by `current`. */
   readonly sessionID?: string
   readonly confirm: true
 }
@@ -138,15 +126,6 @@ export type TruncateRequest = {
 export type TruncateResponse = {
   readonly target: TruncateTarget
   readonly bytesFreed: number
-}
-
-export type RotateRequest = {
-  readonly confirm: true
-}
-
-export type RotateResponse = {
-  readonly rotated: boolean
-  readonly bytes: number
 }
 
 export type UpdateSettingsRequest = SettingsOverrides
@@ -161,11 +140,11 @@ export type ResetSettingsResponse = {
   readonly effective: EffectiveSettings
 }
 
-export type ChangedReason = "append" | "rotate" | "truncate" | "indexed" | "error"
+export type ChangedReason = "append" | "truncate" | "error"
 
 export type ChangedEvent = {
-  readonly file: string
-  readonly size: number
+  /** The store root, not a single file. */
+  readonly store: string
   readonly reason: ChangedReason
   readonly at: string
 }
@@ -189,7 +168,8 @@ const modelSchema = {
 const summarySchema = {
   type: "object",
   properties: {
-    offset: { type: "number" },
+    key: { type: "string" },
+    cursor: { type: "string" },
     bytes: { type: "number" },
     at: nullableString,
     type: nullableString,
@@ -198,46 +178,40 @@ const summarySchema = {
     agent: nullableString,
     model: modelSchema,
     url: nullableString,
-    key: { type: "string" },
-    cursor: { type: "string" },
     messages: { type: "number" },
     bodyBytes: { type: "number" },
     hasBody: { type: "boolean" },
   },
-  required: ["offset", "bytes", "at", "type", "kind", "sessionID", "agent", "model", "url"],
+  required: ["key", "cursor", "bytes", "at", "type", "kind", "sessionID", "agent", "model", "url"],
   additionalProperties: false,
 } as const
 
-const fileStatusSchema = {
+const storeStatusSchema = {
   type: "object",
   properties: {
     path: { type: "string" },
     exists: { type: "boolean" },
     bytes: { type: "number" },
     mtimeMs: { anyOf: [{ type: "number" }, { type: "null" }] },
-    regular: { type: "boolean" },
+    directory: { type: "boolean" },
     symlink: { type: "boolean" },
     mode: { anyOf: [{ type: "number" }, { type: "null" }] },
     directoryMode: { anyOf: [{ type: "number" }, { type: "null" }] },
     warnings: { type: "array", items: { type: "string" } },
   },
-  required: ["path", "exists", "bytes", "mtimeMs", "regular", "symlink", "mode", "directoryMode", "warnings"],
+  required: ["path", "exists", "bytes", "mtimeMs", "directory", "symlink", "mode", "directoryMode", "warnings"],
   additionalProperties: false,
 } as const
 
-const indexSchema = {
+const cacheSchema = {
   type: "object",
   properties: {
-    armed: { type: "boolean" },
-    state: { type: "string", enum: ["cold", "scanning", "warm", "error"] },
-    entries: { type: "number" },
-    scannedTo: { type: "number" },
-    size: { type: "number" },
-    capped: { type: "boolean" },
+    requests: { type: "number" },
+    requestBytes: { type: "number" },
     lastScanMs: { type: "number" },
     error: nullableString,
   },
-  required: ["armed", "state", "entries", "scannedTo", "size", "capped", "lastScanMs", "error"],
+  required: ["requests", "requestBytes", "lastScanMs", "error"],
   additionalProperties: false,
 } as const
 
@@ -251,7 +225,7 @@ const settingSchema = {
   additionalProperties: false,
 } as const
 
-const fileSettingSchema = {
+const directorySettingSchema = {
   type: "object",
   properties: {
     value: { type: "string" },
@@ -275,7 +249,6 @@ const errors = {
 } as const
 
 const filtersSchema = {
-  source: { type: "string", enum: ["current", "backup"] },
   sessionID: { type: "string", maxLength: 200 },
   type: { type: "string", maxLength: 80 },
   kind: { type: "string", maxLength: 80 },
@@ -283,8 +256,6 @@ const filtersSchema = {
   model: { type: "string", maxLength: 200 },
   query: { type: "string", maxLength: 200 },
 } as const
-
-const sourceSchema = { type: "string", enum: ["current", "backup"] } as const
 
 export const PromptLogger = Rpc.define({
   id: "prompt-logger",
@@ -295,16 +266,14 @@ export const PromptLogger = Rpc.define({
         type: "object",
         properties: {
           version: { type: "number" },
-          format: { type: "string", enum: ["v1", "v2"] },
-          file: fileStatusSchema,
-          backup: fileStatusSchema,
+          store: storeStatusSchema,
           settings: {
             type: "object",
             properties: {
               enabled: settingSchema,
               http: settingSchema,
-              rotateBytes: settingSchema,
-              file: fileSettingSchema,
+              diskBudget: settingSchema,
+              directory: directorySettingSchema,
               maintenance: { type: "boolean" },
               retentionMaxAgeDays: settingSchema,
               retentionMaxSessions: settingSchema,
@@ -322,8 +291,8 @@ export const PromptLogger = Rpc.define({
             required: [
               "enabled",
               "http",
-              "rotateBytes",
-              "file",
+              "diskBudget",
+              "directory",
               "maintenance",
               "retentionMaxAgeDays",
               "retentionMaxSessions",
@@ -331,7 +300,7 @@ export const PromptLogger = Rpc.define({
             ],
             additionalProperties: false,
           },
-          index: indexSchema,
+          cache: cacheSchema,
           lastWriteAt: { anyOf: [{ type: "string" }, { type: "null" }] },
           lastWriteError: {
             anyOf: [
@@ -349,7 +318,7 @@ export const PromptLogger = Rpc.define({
             ],
           },
         },
-        required: ["version", "format", "file", "backup", "settings", "index", "lastWriteAt", "lastWriteError"],
+        required: ["version", "store", "settings", "cache", "lastWriteAt", "lastWriteError"],
         additionalProperties: false,
       },
       errors,
@@ -360,7 +329,6 @@ export const PromptLogger = Rpc.define({
         properties: {
           ...filtersSchema,
           limit: { type: "number" },
-          before: { type: "number" },
           cursor: { type: "string" },
         },
         additionalProperties: false,
@@ -370,15 +338,10 @@ export const PromptLogger = Rpc.define({
         properties: {
           entries: { type: "array", items: summarySchema },
           hasMore: { type: "boolean" },
-          indexing: { type: "boolean" },
-          capped: { type: "boolean" },
           records: { type: "number" },
-          scannedTo: { type: "number" },
-          size: { type: "number" },
           error: nullableString,
-          warnings: { type: "array", items: { type: "string" } },
         },
-        required: ["entries", "hasMore", "indexing", "capped", "records", "scannedTo", "size", "error", "warnings"],
+        required: ["entries", "hasMore", "records", "error"],
         additionalProperties: false,
       },
       errors,
@@ -387,25 +350,20 @@ export const PromptLogger = Rpc.define({
       input: {
         type: "object",
         properties: {
-          source: sourceSchema,
           key: { type: "string", maxLength: 300 },
-          offset: { type: "number" },
-          bytes: { type: "number" },
           maxBytes: { type: "number" },
         },
-        // Either `key` (v2) or `offset`+`bytes` (v1). The handler validates
-        // this: the RPC schema combinator cannot intersect anyOf branches.
+        required: ["key"],
         additionalProperties: false,
       },
       output: {
         type: "object",
         properties: {
           record: {},
-          raw: { type: "string" },
           bytes: { type: "number" },
           truncated: { type: "boolean" },
-          stale: { type: "boolean" },
-          parseError: { type: "boolean" },
+          moreAvailable: { type: "boolean" },
+          fullBytes: { type: "number" },
           paths: {
             type: "object",
             properties: {
@@ -416,7 +374,7 @@ export const PromptLogger = Rpc.define({
             additionalProperties: false,
           },
         },
-        required: ["record", "bytes", "truncated", "stale", "parseError"],
+        required: ["record", "bytes", "truncated"],
         additionalProperties: false,
       },
       errors,
@@ -448,13 +406,11 @@ export const PromptLogger = Rpc.define({
             },
           },
           partial: { type: "boolean" },
-          indexing: { type: "boolean" },
           scannedBytes: { type: "number" },
           skipped: { type: "number" },
-          capped: { type: "boolean" },
           error: nullableString,
         },
-        required: ["matches", "partial", "indexing", "scannedBytes", "skipped", "capped", "error"],
+        required: ["matches", "partial", "scannedBytes", "skipped", "error"],
         additionalProperties: false,
       },
       errors,
@@ -463,7 +419,7 @@ export const PromptLogger = Rpc.define({
       input: {
         type: "object",
         properties: {
-          target: { type: "string", enum: ["current", "backup", "all"] },
+          target: { type: "string", enum: ["current", "all"] },
           sessionID: { type: "string", maxLength: 200 },
           confirm: { type: "boolean", enum: [true] },
         },
@@ -473,25 +429,10 @@ export const PromptLogger = Rpc.define({
       output: {
         type: "object",
         properties: {
-          target: { type: "string", enum: ["current", "backup", "all"] },
+          target: { type: "string", enum: ["current", "all"] },
           bytesFreed: { type: "number" },
         },
         required: ["target", "bytesFreed"],
-        additionalProperties: false,
-      },
-      errors,
-    },
-    rotate: {
-      input: {
-        type: "object",
-        properties: { confirm: { type: "boolean", enum: [true] } },
-        required: ["confirm"],
-        additionalProperties: false,
-      },
-      output: {
-        type: "object",
-        properties: { rotated: { type: "boolean" }, bytes: { type: "number" } },
-        required: ["rotated", "bytes"],
         additionalProperties: false,
       },
       errors,
@@ -502,6 +443,8 @@ export const PromptLogger = Rpc.define({
         properties: {
           enabled: { type: "boolean" },
           http: { type: "boolean" },
+          diskBudget: { anyOf: [{ type: "boolean", enum: [false] }, { type: "number", minimum: 0 }] },
+          // Deprecated alias kept for older clients.
           rotateBytes: { anyOf: [{ type: "boolean", enum: [false] }, { type: "number", minimum: 0 }] },
           retentionMaxAgeDays: { type: "number", minimum: 0 },
           retentionMaxSessions: { type: "number", minimum: 0 },
@@ -516,6 +459,7 @@ export const PromptLogger = Rpc.define({
             properties: {
               enabled: { type: "boolean" },
               http: { type: "boolean" },
+              diskBudget: { anyOf: [{ type: "boolean", enum: [false] }, { type: "number" }] },
               rotateBytes: { anyOf: [{ type: "boolean", enum: [false] }, { type: "number" }] },
               retentionMaxAgeDays: { type: "number" },
               retentionMaxSessions: { type: "number" },
@@ -527,11 +471,11 @@ export const PromptLogger = Rpc.define({
             properties: {
               enabled: { type: "boolean" },
               http: { type: "boolean" },
-              rotateBytes: { type: "number" },
+              diskBudget: { type: "number" },
               retentionMaxAgeDays: { type: "number" },
               retentionMaxSessions: { type: "number" },
             },
-            required: ["enabled", "http", "rotateBytes", "retentionMaxAgeDays", "retentionMaxSessions"],
+            required: ["enabled", "http", "diskBudget", "retentionMaxAgeDays", "retentionMaxSessions"],
             additionalProperties: false,
           },
         },
@@ -551,11 +495,11 @@ export const PromptLogger = Rpc.define({
             properties: {
               enabled: { type: "boolean" },
               http: { type: "boolean" },
-              rotateBytes: { type: "number" },
+              diskBudget: { type: "number" },
               retentionMaxAgeDays: { type: "number" },
               retentionMaxSessions: { type: "number" },
             },
-            required: ["enabled", "http", "rotateBytes", "retentionMaxAgeDays", "retentionMaxSessions"],
+            required: ["enabled", "http", "diskBudget", "retentionMaxAgeDays", "retentionMaxSessions"],
             additionalProperties: false,
           },
         },
@@ -570,12 +514,11 @@ export const PromptLogger = Rpc.define({
       schema: {
         type: "object",
         properties: {
-          file: { type: "string" },
-          size: { type: "number" },
-          reason: { type: "string", enum: ["append", "rotate", "truncate", "indexed", "error"] },
+          store: { type: "string" },
+          reason: { type: "string", enum: ["append", "truncate", "error"] },
           at: { type: "string" },
         },
-        required: ["file", "size", "reason", "at"],
+        required: ["store", "reason", "at"],
         additionalProperties: false,
       },
     },

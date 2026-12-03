@@ -1,4 +1,5 @@
-import { sanitizeTerminal } from "./log/sanitize"
+import { sanitizeTerminal, sanitizeTerminalInfo } from "./log/sanitize"
+import { MAX_FULL_RECORD_BYTES } from "./log/limits"
 import type { LogSummary, ModelRef } from "./log/types"
 
 /** Shared by the TUI panel and the desktop panel. */
@@ -7,8 +8,25 @@ export const PANEL_NAME = "prompt-logger.log"
 /** Lines rendered in one detail page. */
 export const DETAIL_PAGE = 30
 
-/** Bytes of one section shown before the user asks for more. */
+/** Characters of one section shown before the user asks for more. */
 export const PREVIEW_LIMIT = 16 * 1024
+
+/**
+ * Upper bound for a section that the viewer expanded. It matches the full-read
+ * budget, so a section of a completely loaded request can be revealed without
+ * a second hidden cap.
+ */
+const FULL_SECTION_LIMIT = MAX_FULL_RECORD_BYTES
+
+/**
+ * Pretty-printing a compact JSON value can expand it by orders of magnitude
+ * (indentation at every depth). Sections and HTTP bodies get separate budgets:
+ * a raw message preview is worth formatting, while a pathological body is not.
+ */
+const SECTION_PRETTY_SOURCE_CHARS = 4 * 1024 * 1024
+const SECTION_PRETTY_OUTPUT_CHARS = 8 * 1024 * 1024
+const BODY_PRETTY_SOURCE_CHARS = 256 * 1024
+const BODY_PRETTY_OUTPUT_CHARS = 1024 * 1024
 
 export type SectionTone =
   | "metadata"
@@ -26,11 +44,20 @@ export type Section = {
   readonly text: string
   readonly tone?: SectionTone
   readonly language?: SectionLanguage
+  /** True when `text` is a prefix; `expand` recomputes the rest on demand. */
+  readonly truncated?: boolean
+  /** Computes the expanded text on first use; only present when requested. */
+  readonly expand?: () => string
 }
 
 export type SectionsOptions = {
   /** False when HTTP body capture is disabled; adds an explanatory hint. */
   readonly httpEnabled?: boolean
+  /**
+   * Make truncated sections expandable. The expanded text is not built until
+   * the viewer calls `expand`, so a large request does not pay for it on open.
+   */
+  readonly full?: boolean
 }
 
 export type JsonTokenKind = "key" | "string" | "number" | "boolean" | "null" | "punctuation" | "plain"
@@ -213,15 +240,13 @@ export function entryTitle(entry: LogSummary): string {
 
 /** A stable identity for a summary row across refreshes and pages. */
 export function summaryKey(entry: LogSummary): string {
-  return entry.key ?? `v1:${entry.offset}`
+  return entry.key
 }
 
 /**
- * Merge a refreshed page into the rows already loaded. v1 pages are ordered by
- * file offset, so a newer index that starts behind the current one means the
- * file was rotated or truncated and the rows must be replaced. v2 pages are
- * ordered by cursor and deduplicated by key: refreshing keeps older pages
- * loaded while the newest requests are prepended.
+ * Merge a refreshed page into the rows already loaded. Pages are ordered by
+ * cursor and deduplicated by key: refreshing keeps older pages loaded while the
+ * newest requests are prepended.
  */
 export function mergeSummaries(
   current: readonly LogSummary[],
@@ -229,20 +254,10 @@ export function mergeSummaries(
   limit = 200,
 ): readonly LogSummary[] {
   if (incoming.length === 0) return current
-  const paged = incoming[0]?.cursor !== undefined || current[0]?.cursor !== undefined
-  if (!paged) {
-    if (current.length === 0) return incoming
-    const currentNewest = current[0]?.offset ?? -1
-    const nextNewest = incoming[0]?.offset ?? -1
-    if (currentNewest !== -1 && nextNewest !== -1 && nextNewest < currentNewest) return incoming
-    const known = new Set(current.map((entry) => entry.offset))
-    return [...incoming.filter((entry) => !known.has(entry.offset)), ...current].slice(0, limit)
-  }
-
   const known = new Set(current.map(summaryKey))
   const fresh = incoming.filter((entry) => !known.has(summaryKey(entry)))
   const merged = [...fresh, ...current]
-  merged.sort((left, right) => (right.cursor ?? "").localeCompare(left.cursor ?? ""))
+  merged.sort((left, right) => right.cursor.localeCompare(left.cursor))
   return merged.slice(0, limit)
 }
 
@@ -263,32 +278,71 @@ function textOf(value: unknown): string | null {
   return null
 }
 
+function withText(
+  title: string,
+  text: string,
+  limit: number,
+  tone: SectionTone,
+  language: SectionLanguage,
+  full: boolean,
+): Section {
+  const preview = sanitizeTerminalInfo(text, limit)
+  const expand =
+    full && preview.truncated ? () => sanitizeTerminalInfo(text, FULL_SECTION_LIMIT).text : undefined
+  return {
+    title,
+    text: preview.text,
+    tone,
+    language,
+    ...(preview.truncated ? { truncated: true } : {}),
+    ...(expand === undefined ? {} : { expand }),
+  }
+}
+
+function prettyJson(
+  value: unknown,
+  sourceLimit: number,
+  outputLimit: number,
+): { readonly text: string; readonly pretty: boolean } {
+  const compact = JSON.stringify(value) ?? "null"
+  if (compact.length > sourceLimit) return { text: compact, pretty: false }
+  const pretty = JSON.stringify(value, null, 2) ?? compact
+  return pretty.length <= outputLimit ? { text: pretty, pretty: true } : { text: compact, pretty: false }
+}
+
+function jsonText(value: unknown): string {
+  return prettyJson(value, SECTION_PRETTY_SOURCE_CHARS, SECTION_PRETTY_OUTPUT_CHARS).text
+}
+
 function section(
   title: string,
   value: unknown,
   limit: number,
   tone: SectionTone,
   language?: SectionLanguage,
+  full = false,
 ): Section | null {
   if (value === undefined || value === null) return null
   const isText = typeof value === "string"
-  const text = isText ? value : JSON.stringify(value, null, 2)
+  const text = isText ? value : jsonText(value)
   if (text === undefined) return null
-  return {
-    title: `${title} (${formatBytes(byteLength(text))})`,
-    text: sanitizeTerminal(text, limit),
+  return withText(
+    `${title} (${formatBytes(byteLength(text))})`,
+    text,
+    limit,
     tone,
-    language: language ?? (isText ? "text" : "json"),
-  }
+    language ?? (isText ? "text" : "json"),
+    full,
+  )
 }
 
 /**
- * HTTP body metadata and content, shared by a v2 assembled request (whose
- * `http` field carries the provider body) and a standalone v1/v2 http record.
- * A binary body is never dumped as a giant base64 string; the viewer shows its
- * size and a bounded preview. The raw blob stays on disk.
+ * HTTP body metadata and content, shared by an assembled request (whose `http`
+ * field carries the provider body) and a standalone http record. A binary body
+ * is never dumped as a giant base64 string; the viewer shows its size and a
+ * bounded preview. The raw blob stays on disk.
  */
-function httpSections(value: unknown, limit: number, title = "HTTP body"): Section[] {
+function httpSections(value: unknown, limit: number, title = "HTTP body", full = false): Section[] {
   const http = asObject(value)
   if (http === null) return []
 
@@ -298,42 +352,43 @@ function httpSections(value: unknown, limit: number, title = "HTTP body"): Secti
   if (typeof http.contentType === "string") meta.push(`content-type: ${http.contentType}`)
   if (typeof http.bodyBytes === "number") meta.push(`wire bytes: ${formatBytes(http.bodyBytes)}`)
   if (typeof http.decodedBytes === "number") meta.push(`decoded bytes: ${formatBytes(http.decodedBytes)}`)
-  if (http.bodyTruncated === true || http.truncated === true) meta.push("the body was capped while capturing")
+  if (http.bodyTruncated === true || http.truncated === true) {
+    meta.push(http.bodyCapped === true || http.truncated === true ? "the body was capped while capturing" : "the body was truncated for display")
+  }
 
   const sections: Section[] = []
   if (meta.length > 0) {
-    sections.push({
-      title: `${title} metadata`,
-      text: sanitizeTerminal(meta.join("\n"), limit),
-      tone: "http-meta",
-      language: "key-value",
-    })
+    sections.push(withText(`${title} metadata`, meta.join("\n"), limit, "http-meta", "key-value", full))
   }
 
   if (typeof http.body === "string") {
     let pretty = http.body
     let language: SectionLanguage = "text"
-    try {
-      pretty = JSON.stringify(JSON.parse(http.body), null, 2)
-      language = "json"
-    } catch {
-      // Not JSON: show the raw text, still capped and sanitized.
+    if (http.body.length <= BODY_PRETTY_SOURCE_CHARS) {
+      try {
+        const formatted = prettyJson(JSON.parse(http.body), BODY_PRETTY_SOURCE_CHARS, BODY_PRETTY_OUTPUT_CHARS)
+        pretty = formatted.text
+        language = "json"
+      } catch {
+        // Not JSON: show the raw text, still capped and sanitized.
+      }
     }
-    sections.push({
-      title: `${title} (${formatBytes(byteLength(pretty))})`,
-      text: sanitizeTerminal(pretty, limit),
-      tone: "http-body",
-      language,
-    })
+    sections.push(
+      withText(`${title} (${formatBytes(byteLength(pretty))})`, pretty, limit, "http-body", language, full),
+    )
   } else if (typeof http.bodyBase64 === "string") {
     const preview = http.bodyBase64.slice(0, Math.min(2048, limit))
     const suffix = http.bodyBase64.length > preview.length ? "\n… [base64 preview truncated]" : ""
-    sections.push({
-      title: `${title} (binary)`,
-      text: sanitizeTerminal(`binary body\n${preview}${suffix}`, limit),
-      tone: "http-body",
-      language: "text",
-    })
+    sections.push(
+      withText(
+        `${title} (binary)`,
+        `binary body\n${preview}${suffix}`,
+        limit,
+        "http-body",
+        "text",
+        false,
+      ),
+    )
   } else if (http.bodyUnavailable === true) {
     sections.push({
       title: `${title} (unavailable)`,
@@ -347,6 +402,24 @@ function httpSections(value: unknown, limit: number, title = "HTTP body"): Secti
 }
 
 /**
+ * Expand every section that carries an `expand` callback. The desktop
+ * "Load complete entry" uses this so the 16 KB previews are replaced as soon
+ * as the full request has arrived.
+ */
+export function expandAllSections(
+  sections: readonly Section[],
+): { readonly expanded: ReadonlySet<number>; readonly texts: Record<number, string> } {
+  const expanded = new Set<number>()
+  const texts: Record<number, string> = {}
+  sections.forEach((section, index) => {
+    if (section.expand === undefined) return
+    expanded.add(index)
+    texts[index] = section.expand()
+  })
+  return { expanded, texts }
+}
+
+/**
  * Structured sections for one record. The text is sanitized before it leaves
  * this module; the tone and language only describe how the renderers paint it.
  * JSON and key/value bodies are tokenized by the caller.
@@ -356,9 +429,10 @@ export function sectionsFor(
   limit = PREVIEW_LIMIT,
   options: SectionsOptions = {},
 ): Section[] {
+  const full = options.full === true
   const object = asObject(record)
   if (object === null) {
-    return [{ title: "Record", text: sanitizeTerminal(String(record), limit), tone: "warning", language: "text" }]
+    return [withText("Record", String(record), limit, "warning", "text", full)]
   }
 
   const meta: string[] = []
@@ -384,12 +458,12 @@ export function sectionsFor(
   }
 
   const sections: Section[] = [
-    { title: "Metadata", text: sanitizeTerminal(meta.join("\n") || "—", limit), tone: "metadata", language: "key-value" },
+    withText("Metadata", meta.join("\n") || "—", limit, "metadata", "key-value", full),
   ]
 
   if (object.type === "assembled") {
     const system = textOf(object.system)
-    const systemSection = section("System prompt", system, limit, "system", "text")
+    const systemSection = section("System prompt", system, limit, "system", "text", full)
     if (systemSection !== null) sections.push(systemSection)
 
     if (Array.isArray(object.messages)) {
@@ -403,27 +477,17 @@ export function sectionsFor(
         ...roles.slice(0, 40).map((role, index) => `${index + 1}. ${role}`),
       ]
       if (object.messages.length > 40) summary.push(`… ${object.messages.length - 40} more`)
-      sections.push({
-        title: "Messages",
-        text: sanitizeTerminal(summary.join("\n"), limit),
-        tone: "messages",
-        language: "text",
-      })
-      const raw = section("Messages (raw preview)", object.messages, limit, "messages", "json")
+      sections.push(withText("Messages", summary.join("\n"), limit, "messages", "text", full))
+      const raw = section("Messages (raw preview)", object.messages, limit, "messages", "json", full)
       if (raw !== null) sections.push(raw)
     }
 
     if (Array.isArray(object.tools)) {
       const tools = object.tools.filter((tool): tool is string => typeof tool === "string")
-      sections.push({
-        title: `Tools (${tools.length})`,
-        text: sanitizeTerminal(tools.join(", ") || "none", limit),
-        tone: "tools",
-        language: "text",
-      })
+      sections.push(withText(`Tools (${tools.length})`, tools.join(", ") || "none", limit, "tools", "text", full))
     }
     if (object.http !== undefined) {
-      sections.push(...httpSections(object.http, limit, "HTTP request"))
+      sections.push(...httpSections(object.http, limit, "HTTP request", full))
     } else if (options.httpEnabled === false) {
       sections.push({
         title: "HTTP body (not captured)",
@@ -435,9 +499,9 @@ export function sectionsFor(
       })
     }
   } else if (object.type === "http") {
-    sections.push(...httpSections(object, limit))
+    sections.push(...httpSections(object, limit, "HTTP body", full))
   } else {
-    const raw = section("Record", record, limit, "metadata", "json")
+    const raw = section("Record", record, limit, "metadata", "json", full)
     if (raw !== null) sections.push(raw)
   }
 

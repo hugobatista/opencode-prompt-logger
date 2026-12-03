@@ -4,25 +4,17 @@ import { brotliDecompressSync, gunzipSync, inflateSync } from "node:zlib"
 /** How the bytes on the wire were encoded. */
 export type BodyEncoding = "identity" | "gzip" | "deflate" | "br" | "zstd" | "unknown"
 
-export type CapturedBody = {
+export type CapturedBodyBytes = {
   /** The bytes kept in the log (possibly a prefix when the body is huge). */
   readonly bytes: Buffer
   readonly encoding: BodyEncoding
   readonly contentType: string | null
   /** Length of the complete body before any capture cap. */
   readonly bodyBytes: number
-  /** Length after decompression, when it could be decoded. */
-  readonly decodedBytes: number | null
   readonly truncated: boolean
   /** SHA-256 of the complete body. */
   readonly hash: string
-  /** Decoded UTF-8 text, when the body is text. */
-  readonly text: string | null
-  /** Base64 of the kept bytes, when the body is not valid UTF-8. */
-  readonly base64: string | null
 }
-
-export type CapturedBodyBytes = Omit<CapturedBody, "decodedBytes" | "text" | "base64">
 
 /** A single body is capped so one request cannot exhaust the server memory. */
 export const MAX_BODY_BYTES = 32 * 1024 * 1024
@@ -93,7 +85,7 @@ function decodeUtf8(bytes: Buffer): string | null {
  * bodies: every 0x8b became U+FFFD and the payload was no longer recoverable.
  *
  * The returned `bytes` are the raw wire bytes (a prefix only when the body
- * exceeds the cap); `text` is the decoded logical body for text/JSON payloads.
+ * exceeds the cap).
  */
 export type DecodedBody = {
   readonly text: string | null
@@ -129,17 +121,6 @@ export function sliceUtf8(text: string, maxBytes: number): string {
   // Do not cut in the middle of a multi-byte sequence.
   while (end > 0 && (bytes[end]! & 0xc0) === 0x80) end -= 1
   return bytes.subarray(0, end).toString("utf8")
-}
-
-export async function captureBody(request: Request): Promise<CapturedBody> {
-  const captured = await captureBodyBytes(request)
-  const decoded = decodeStoredBody(captured.bytes, captured.encoding)
-  return {
-    ...captured,
-    decodedBytes: decoded.decodedBytes,
-    text: decoded.text,
-    base64: decoded.base64,
-  }
 }
 
 /**

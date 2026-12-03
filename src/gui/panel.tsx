@@ -2,101 +2,42 @@
 import { For, Show, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js"
 import { createLatest, usePanel, usePlugin, type MountedSession } from "@opencode/plugin/gui"
 import type { LogSummary } from "../log/types"
+import { MAX_FULL_RECORD_BYTES, MAX_RECORD_BYTES } from "../log/limits"
 import { CONTRACT_VERSION, type ListResponse } from "../rpc"
 import { promptLogApi } from "../rpc-client"
-import { PREVIEW_LIMIT, displayText, entryLine, entryTitle, formatBytes, mergeSummaries, sectionsFor, splitKeyValueLine, summaryKey, tokenizeJson, type Section } from "../view-model"
+import { SectionList } from "./section"
+import { errorMessage, warningLabel } from "../ui-support"
+import {
+  PREVIEW_LIMIT,
+  displayText,
+  entryLine,
+  entryTitle,
+  expandAllSections,
+  formatBytes,
+  mergeSummaries,
+  sectionsFor,
+  summaryKey,
+  type Section,
+} from "../view-model"
 
 type Props = {
   readonly session: MountedSession
 }
 
 type Scope = "session" | "all"
-type Source = "current" | "backup"
 type TypeFilter = "all" | "assembled" | "http"
-
-function errorMessage(cause: unknown): string {
-  if (cause instanceof Error) return cause.message
-  if (cause !== null && typeof cause === "object" && "message" in cause) return String((cause as { message: unknown }).message)
-  return "the prompt logger rpc is unavailable"
-}
-
-function warningLabel(warning: string): string {
-  switch (warning) {
-    case "file-permissions":
-      return "the log is readable by other users"
-    case "directory-permissions":
-      return "the log directory is writable by others"
-    case "symlink":
-      return "the log path is a symlink"
-    case "not-regular":
-      return "the log path is not a regular file"
-    default:
-      return warning
-  }
-}
-
-function JsonPre(props: { readonly text: string }) {
-  const tokens = createMemo(() => tokenizeJson(props.text))
-  return (
-    <pre data-slot="pl-pre" data-language="json">
-      <For each={tokens()}>{(token) => <span data-token={token.kind}>{token.text}</span>}</For>
-    </pre>
-  )
-}
-
-function KeyValuePre(props: { readonly text: string }) {
-  const lines = createMemo(() => props.text.split("\n"))
-  return (
-    <pre data-slot="pl-pre" data-language="key-value">
-      <For each={lines()}>
-        {(line, index) => {
-          const parts = splitKeyValueLine(line)
-          return (
-            <>
-              {parts === null ? (
-                line
-              ) : (
-                <>
-                  <span data-token="key">{parts.key}</span>
-                  <span data-token="punctuation">:</span>
-                  <span data-token="value">{parts.value}</span>
-                </>
-              )}
-              {index() < lines().length - 1 ? "\n" : ""}
-            </>
-          )
-        }}
-      </For>
-    </pre>
-  )
-}
-
-function SectionBody(props: { readonly section: Section }) {
-  return (
-    <Show
-      when={props.section.language === "json"}
-      fallback={
-        <Show when={props.section.language === "key-value"} fallback={<pre data-slot="pl-pre">{props.section.text}</pre>}>
-          <KeyValuePre text={props.section.text} />
-        </Show>
-      }
-    >
-      <JsonPre text={props.section.text} />
-    </Show>
-  )
-}
 
 /**
  * Desktop prompt log panel. It is session scoped by default, reads only
  * summaries until a row is opened, and stops polling while the panel is
- * hidden. The record view is sanitized plain text.
+ * hidden. A section is previewed at 16 KB and can be expanded in place; the
+ * request itself is capped at MAX_RECORD_BYTES by the server.
  */
 export function LogPanel(props: Props) {
   const ctx = usePlugin()
   const panel = usePanel()
 
   const [scope, setScope] = createSignal<Scope>("session")
-  const [source, setSource] = createSignal<Source>("current")
   const [type, setType] = createSignal<TypeFilter>("all")
   const [filterInput, setFilterInput] = createSignal("")
   const [filter, setFilter] = createSignal("")
@@ -105,10 +46,17 @@ export function LogPanel(props: Props) {
   const [rows, setRows] = createSignal<readonly LogSummary[]>([])
   const [hasMore, setHasMore] = createSignal(false)
   const [selected, setSelected] = createSignal<LogSummary>()
+  const [expanded, setExpanded] = createSignal<ReadonlySet<number>>(new Set<number>())
+  const [expandedTexts, setExpandedTexts] = createSignal<Record<number, string>>({})
+  const [collapsedSections, setCollapsedSections] = createSignal<ReadonlySet<number>>(new Set<number>())
+  const [fullRead, setFullRead] = createSignal(false)
+  const [detailHttpEnabled, setDetailHttpEnabled] = createSignal<boolean>()
   const [loadingMore, setLoadingMore] = createSignal(false)
   const [busy, setBusy] = createSignal(false)
   let filterTimer: ReturnType<typeof setTimeout> | undefined
   let moreAbort: AbortController | undefined
+  let listScroller: HTMLDivElement | undefined
+  let detailScroller: HTMLDivElement | undefined
 
   const api = () => promptLogApi(props.session.server.client, { directory: props.session.directory })
 
@@ -120,12 +68,15 @@ export function LogPanel(props: Props) {
     moreAbort?.abort()
     setRows([])
     setSelected(undefined)
+    setExpanded(new Set<number>())
+    setExpandedTexts({})
+    setCollapsedSections(new Set<number>())
+    setFullRead(false)
     setHasMore(false)
   }
 
   function listInput() {
     return {
-      source: source(),
       ...(scope() === "session" ? { sessionID: props.session.id } : {}),
       ...(type() === "all" ? {} : { type: type() }),
       ...(filter() === "" ? {} : { query: filter() }),
@@ -147,33 +98,28 @@ export function LogPanel(props: Props) {
   const listSource = createMemo(() => {
     tick()
     if (!panel.visible()) return undefined
-    return {
-      client: props.session.server.client,
-      directory: props.session.directory,
-      search: searchMode(),
-      input: listInput(),
-    }
+    // A primitive key keeps createLatest from re-running on object identity.
+    // tick() is part of it so the live refresh still fetches a new page.
+    return [tick(), scope(), type(), filter(), searchMode() ? "search" : "list", props.session.id, props.session.directory ?? ""].join("\u0000")
   })
-  const list = createLatest(listSource, async (value, signal) => {
-    const api = promptLogApi(value.client, { directory: value.directory })
-    if (value.search) {
+  const list = createLatest(listSource, async (key, signal) => {
+    const api = promptLogApi(props.session.server.client, { directory: props.session.directory })
+    if (searchMode()) {
       const result = await api.search(
-        { ...value.input, query: value.input.query ?? "", limit: 50, ignoreCase: true },
+        { ...listInput(), query: filter(), limit: 50, ignoreCase: true },
         signal,
       )
       return {
         entries: result.matches.map((match) => match.entry),
         hasMore: false,
-        indexing: false,
-        capped: false,
         records: result.matches.length,
-        scannedTo: result.scannedBytes,
-        size: result.scannedBytes,
         error: result.error,
-        warnings: [],
-      } satisfies ListResponse
+        search: true as const,
+        key,
+      }
     }
-    return api.list(value.input, signal)
+    const result = await api.list(listInput(), signal)
+    return { ...result, search: false as const, key }
   })
 
   const detailSource = createMemo(() => {
@@ -182,36 +128,40 @@ export function LogPanel(props: Props) {
     return {
       client: props.session.server.client,
       directory: props.session.directory,
-      source: source(),
       entry,
+      maxBytes: fullRead() ? MAX_FULL_RECORD_BYTES : undefined,
     }
   })
-  const detail = createLatest(detailSource, (value, signal) =>
-    promptLogApi(value.client, { directory: value.directory }).read(
+  const detail = createLatest(detailSource, async (value, signal) => {
+    const result = await promptLogApi(value.client, { directory: value.directory }).read(
       {
-        source: value.source,
-        ...(value.entry.key === undefined ? {} : { key: value.entry.key }),
-        offset: value.entry.offset,
-        bytes: value.entry.bytes,
+        key: value.entry.key,
+        ...(value.maxBytes === undefined ? {} : { maxBytes: value.maxBytes }),
       },
       signal,
-    ),
-  )
-
-  function isV2(): boolean {
-    return status.latest?.format === "v2"
-  }
+    )
+    return { ...result, key: value.entry.key }
+  })
+  const currentDetail = createMemo(() => {
+    const latest = detail.latest
+    const entry = selected()
+    if (latest === undefined || entry === undefined || latest.key !== entry.key) return undefined
+    return latest
+  })
 
   createEffect(() => {
     const latest = list.latest
     if (latest === undefined) return
-    if (!latest.indexing && latest.records === 0 && latest.entries.length === 0) {
+    // A source change keeps the previous result in createLatest while the new
+    // one loads. Do not paint rows from the old query, scope or type.
+    if (latest.key !== listSource()) return
+    if (latest.records === 0 && latest.entries.length === 0) {
       setRows([])
       setHasMore(false)
       setSelected(undefined)
       return
     }
-    if (searchMode()) {
+    if (latest.search) {
       setRows(latest.entries)
       setHasMore(false)
       return
@@ -227,20 +177,14 @@ export function LogPanel(props: Props) {
   })
 
   createEffect(() => {
-    const latest = list.latest
-    if (latest?.indexing !== true || !panel.visible()) return
-    const timer = setTimeout(() => setTick((value) => value + 1), 400)
-    onCleanup(() => clearTimeout(timer))
-  })
-
-  createEffect(() => {
     if (!panel.visible()) return
     const client = props.session.server.client
     const directory = props.session.directory
     let unsubscribe: (() => void) | undefined
     try {
       unsubscribe = promptLogApi(client, { directory }).onChanged((event) => {
-        if (event.reason === "rotate" || event.reason === "truncate") {
+        if (event.store !== status.latest?.store.path) return
+        if (event.reason === "truncate") {
           resetRows()
           setTick((value) => value + 1)
           return
@@ -269,16 +213,51 @@ export function LogPanel(props: Props) {
     if (filterTimer !== undefined) clearTimeout(filterTimer)
   })
 
+  createEffect(() => {
+    if (!panel.visible()) return
+    const target = selected() === undefined ? listScroller : detailScroller
+    queueMicrotask(() => target?.focus())
+  })
+
+  function onPanelKeyDown(event: KeyboardEvent): void {
+    const tag = (event.target as HTMLElement | null)?.tagName
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return
+    const scroller = selected() === undefined ? listScroller : detailScroller
+    if (scroller === undefined) return
+    const page = Math.max(120, Math.floor(scroller.clientHeight * 0.9))
+    switch (event.key) {
+      case "ArrowDown":
+        scroller.scrollTop += 40
+        break
+      case "ArrowUp":
+        scroller.scrollTop -= 40
+        break
+      case "PageDown":
+        scroller.scrollTop += page
+        break
+      case "PageUp":
+        scroller.scrollTop -= page
+        break
+      case "Home":
+        scroller.scrollTop = 0
+        break
+      case "End":
+        scroller.scrollTop = scroller.scrollHeight
+        break
+      case "Escape":
+        if (selected() === undefined) return
+        closeEntry()
+        break
+      default:
+        return
+    }
+    event.preventDefault()
+  }
+
   function changeScope(next: Scope): void {
     if (next === scope()) return
     resetRows()
     setScope(next)
-  }
-
-  function changeSource(next: Source): void {
-    if (next === source()) return
-    resetRows()
-    setSource(next)
   }
 
   function changeType(next: TypeFilter): void {
@@ -302,6 +281,54 @@ export function LogPanel(props: Props) {
     setTick((value) => value + 1)
   }
 
+  function openEntry(entry: LogSummary): void {
+    setExpanded(new Set<number>())
+    setExpandedTexts({})
+    setCollapsedSections(new Set<number>())
+    setFullRead(false)
+    setDetailHttpEnabled(status.latest?.settings.http.value)
+    setSelected(entry)
+  }
+
+  function closeEntry(): void {
+    setExpanded(new Set<number>())
+    setExpandedTexts({})
+    setCollapsedSections(new Set<number>())
+    setFullRead(false)
+    setSelected(undefined)
+  }
+
+  function toggleCollapse(index: number): void {
+    const next = new Set(collapsedSections())
+    if (next.has(index)) next.delete(index)
+    else next.add(index)
+    setCollapsedSections(next)
+  }
+
+  function loadComplete(): void {
+    if (currentDetail()?.moreAvailable !== true) return
+    setExpanded(new Set<number>())
+    setExpandedTexts({})
+    setFullRead(true)
+    queueMicrotask(() => detailScroller?.focus())
+  }
+
+  function toggleSection(index: number, section: Section): void {
+    const next = new Set(expanded())
+    if (next.has(index)) {
+      next.delete(index)
+      setExpandedTexts((current) => {
+        const copy = { ...current }
+        delete copy[index]
+        return copy
+      })
+    } else {
+      next.add(index)
+      setExpandedTexts((current) => ({ ...current, [index]: section.expand?.() ?? section.text }))
+    }
+    setExpanded(next)
+  }
+
   async function loadMore(): Promise<void> {
     if (searchMode()) return
     const last = rows().at(-1)
@@ -312,7 +339,7 @@ export function LogPanel(props: Props) {
     setLoadingMore(true)
     try {
       const result: ListResponse = await api().list(
-        { ...listInput(), ...(last.cursor === undefined ? { before: last.offset } : { cursor: last.cursor }) },
+        { ...listInput(), cursor: last.cursor },
         controller.signal,
       )
       let loaded = 0
@@ -332,24 +359,12 @@ export function LogPanel(props: Props) {
     }
   }
 
-  async function truncate(target: "current" | "backup" | "all"): Promise<void> {
+  async function truncate(target: "current" | "all"): Promise<void> {
     if (status.latest?.settings.maintenance === false) {
       notify("Prompt log", "maintenance is disabled in the configuration", "error")
       return
     }
-    if (isV2() && target === "backup") {
-      notify("Prompt log", "the v2 store has no rotated backup", "error")
-      return
-    }
-    const what = isV2()
-      ? target === "current"
-        ? "this session's log"
-        : "all session logs"
-      : target === "current"
-        ? "the current log"
-        : target === "backup"
-          ? "the rotated backup"
-          : "the current log and its backup"
+    const what = target === "current" ? "this session's log" : "all session logs"
     const confirmed = await ctx.dialogs.confirm({
       title: "Delete the prompt log?",
       description: `This removes ${what}. The action cannot be undone.`,
@@ -359,7 +374,7 @@ export function LogPanel(props: Props) {
     if (confirmed !== true) return
     setBusy(true)
     try {
-      const result = await api().truncate(target, isV2() ? props.session.id : undefined)
+      const result = await api().truncate(target, target === "current" ? props.session.id : undefined)
       notify("Prompt log", `removed ${formatBytes(result.bytesFreed)}`, "success")
       resetRows()
       refresh()
@@ -370,42 +385,10 @@ export function LogPanel(props: Props) {
     }
   }
 
-  async function rotate(): Promise<void> {
-    if (isV2()) {
-      notify("Prompt log", "the v2 store is per session; rotation is replaced by retention", "error")
-      return
-    }
-    if (status.latest?.settings.maintenance === false) {
-      notify("Prompt log", "maintenance is disabled in the configuration", "error")
-      return
-    }
-    const confirmed = await ctx.dialogs.confirm({
-      title: "Rotate the prompt log now?",
-      description: "The current log becomes <file>.1 and the previous backup is replaced.",
-      confirm: "Rotate",
-      danger: true,
-    })
-    if (confirmed !== true) return
-    setBusy(true)
-    try {
-      const result = await api().rotate()
-      notify("Prompt log", result.rotated ? `rotated ${formatBytes(result.bytes)}` : "there is no log to rotate", "success")
-      resetRows()
-      refresh()
-    } catch (cause) {
-      notify("Prompt log", errorMessage(cause), "error")
-    } finally {
-      setBusy(false)
-    }
-  }
-
   async function copyRecord(): Promise<void> {
-    const latest = detail.latest
-    if (latest === undefined) return
-    const text =
-      latest.record === null
-        ? latest.raw ?? ""
-        : JSON.stringify(latest.record, null, 2)
+    const latest = currentDetail()
+    if (latest === undefined || latest.record === null) return
+    const text = JSON.stringify(latest.record, null, 2)
     try {
       await ctx.system.copy(text)
       notify("Prompt log", "record copied to the clipboard", "success")
@@ -425,12 +408,11 @@ export function LogPanel(props: Props) {
   }
 
   function revealRequest(): void {
-    const latest = detail.latest
-    void reveal(latest?.paths?.requests ?? status.latest?.file.path)
+    void reveal(currentDetail()?.paths?.requests ?? status.latest?.store.path)
   }
 
   function revealBody(): void {
-    void reveal(detail.latest?.paths?.body)
+    void reveal(currentDetail()?.paths?.body)
   }
 
   function openSettings(): void {
@@ -444,9 +426,9 @@ export function LogPanel(props: Props) {
     if (current.version !== CONTRACT_VERSION) {
       list.push(`the server plugin speaks contract ${current.version}; this viewer expects ${CONTRACT_VERSION}`)
     }
-    for (const warning of current.file.warnings) list.push(warningLabel(warning))
-    if (current.file.exists === false) list.push("the log file does not exist yet")
-    if (current.index.error !== null) list.push(`index: ${current.index.error}`)
+    for (const warning of current.store.warnings) list.push(warningLabel(warning))
+    if (current.store.exists === false) list.push("the store does not exist yet")
+    if (current.cache.error !== null) list.push(`cache: ${current.cache.error}`)
     if (current.settings.maintenance === false) list.push("maintenance is disabled in the configuration")
     if (current.lastWriteError !== null) list.push(`last write failed: ${current.lastWriteError.message}`)
     return [...new Set(list)].map((warning) => displayText(warning, 800))
@@ -455,31 +437,43 @@ export function LogPanel(props: Props) {
   const subtitle = createMemo(() => {
     const current = status.latest
     if (current === undefined) return "waiting for the prompt logger rpc…"
-    return `${displayText(current.file.path, 500)} · ${formatBytes(current.file.bytes)} · ${current.index.entries} ${
-      current.format === "v2" ? "requests" : "records"
-    }${current.index.capped ? " (capped)" : ""}${
+    return `${displayText(current.store.path, 500)} · ${formatBytes(current.store.bytes)} · ${current.cache.requests} requests${
       searchMode() ? ` · search “${displayText(filter(), 120)}”` : ""
     }`
   })
 
   const detailSections = createMemo(() => {
-    const latest = detail.latest
+    const latest = currentDetail()
     if (latest === undefined) return []
     if (latest.record === null) {
       return [
         {
           title: latest.truncated ? "Record (truncated)" : "Record",
-          text: latest.raw ?? (latest.parseError ? "the line is not valid JSON" : "the record could not be read"),
+          text: "the record could not be read",
+          tone: "warning" as const,
+          language: "text" as const,
         },
       ]
     }
     return sectionsFor(latest.record, PREVIEW_LIMIT, {
-      httpEnabled: status.latest?.settings.http.value,
+      httpEnabled: detailHttpEnabled(),
+      full: true,
     })
   })
 
+  // "Load complete entry" must also reveal the loaded sections; otherwise the
+  // 16 KB previews still end with [truncated] and look like a failed load.
+  createEffect(() => {
+    if (!fullRead()) return
+    const latest = currentDetail()
+    if (latest === undefined || latest.moreAvailable === true) return
+    const { expanded, texts } = expandAllSections(detailSections())
+    setExpanded(expanded)
+    setExpandedTexts(texts)
+  })
+
   return (
-    <div data-component="pl-panel">
+    <div data-component="pl-panel" onKeyDown={onPanelKeyDown}>
       <Show
         when={selected() !== undefined}
         fallback={
@@ -501,24 +495,13 @@ export function LogPanel(props: Props) {
                   ]}
                   onChange={(value) => changeScope(value as Scope)}
                 />
-                <Show when={!isV2()}>
-                  <ctx.ui.Select
-                    label="Source"
-                    value={source()}
-                    options={[
-                      { value: "current", label: "Current log" },
-                      { value: "backup", label: "Rotated backup" },
-                    ]}
-                    onChange={(value) => changeSource(value as Source)}
-                  />
-                </Show>
                 <ctx.ui.Select
                   label="Type"
                   value={type()}
                   options={[
-                    { value: "all", label: "All records" },
+                    { value: "all", label: "All requests" },
                     { value: "assembled", label: "Assembled prompts" },
-                    { value: "http", label: isV2() ? "With HTTP body" : "HTTP bodies" },
+                    { value: "http", label: "With HTTP body" },
                   ]}
                   onChange={(value) => changeType(value as TypeFilter)}
                 />
@@ -540,7 +523,13 @@ export function LogPanel(props: Props) {
             <Show when={warnings().length > 0}>
               <div data-slot="pl-warning">{warnings().join(" · ")}</div>
             </Show>
-            <div data-slot="pl-body">
+            <div
+              data-slot="pl-body"
+              ref={(element) => {
+                listScroller = element
+              }}
+              tabIndex={0}
+            >
               <Show when={list.error !== undefined}>
                 <div data-slot="pl-error" title={displayText(errorMessage(list.error), 800)}>
                   {displayText(errorMessage(list.error), 800)}
@@ -548,18 +537,16 @@ export function LogPanel(props: Props) {
               </Show>
               <Show when={rows().length === 0 && list.loading}>
                 <div data-slot="pl-loading">
-                  {searchMode() ? "Searching the prompt content…" : "Loading the log…"}
+                  {searchMode() ? "Searching the prompt content…" : "Loading the store…"}
                 </div>
               </Show>
               <Show when={rows().length === 0 && !list.loading && list.error === undefined}>
                 <div data-slot="pl-empty">
                   {searchMode()
                     ? `No content matched “${displayText(filter(), 200)}” in the system prompt, messages or HTTP bodies.`
-                    : source() === "backup" && status.latest?.backup.exists === false
-                      ? "No rotated backup exists yet. Switch back to the current log."
-                      : status.latest?.settings.enabled.value === false
-                        ? "Logging is off. Enable it in Settings, then send a prompt."
-                        : "No entries match. The index fills as the log is read."}
+                    : status.latest?.settings.enabled.value === false
+                      ? "Logging is off. Enable it in Settings, then send a prompt."
+                      : "No requests match. The store fills as requests are logged."}
                 </div>
               </Show>
               <div data-slot="pl-rows">
@@ -571,19 +558,13 @@ export function LogPanel(props: Props) {
                       data-type={entry.type ?? "unknown"}
                       data-selected={selected() !== undefined && summaryKey(selected()!) === summaryKey(entry)}
                       title={entryTitle(entry)}
-                      onClick={() => setSelected(entry)}
+                      onClick={() => openEntry(entry)}
                     >
                       {entryLine(entry)}
                     </button>
                   )}
                 </For>
               </div>
-              <Show when={list.latest?.indexing === true}>
-                <div data-slot="pl-loading">Indexing the log…</div>
-              </Show>
-              <Show when={list.latest?.capped === true}>
-                <div data-slot="pl-loading">The index is capped; the oldest entries are not listed.</div>
-              </Show>
             </div>
             <div data-slot="pl-footer">
               <Show when={hasMore()}>
@@ -592,63 +573,74 @@ export function LogPanel(props: Props) {
                 </ctx.ui.Button>
               </Show>
               <ctx.ui.Button size="small" variant="danger" disabled={busy()} onClick={() => void truncate("current")}>
-                {isV2() ? "Delete session log" : "Truncate"}
+                Delete session log
               </ctx.ui.Button>
-              <Show when={!isV2()}>
-                <ctx.ui.Button size="small" variant="danger" disabled={busy()} onClick={() => void truncate("backup")}>
-                  Delete backup
-                </ctx.ui.Button>
-                <ctx.ui.Button size="small" variant="danger" disabled={busy()} onClick={() => void rotate()}>
-                  Rotate now
-                </ctx.ui.Button>
-              </Show>
-              <ctx.ui.Button size="small" variant="ghost" onClick={() => void revealRequest()}>
-                Reveal request
+              <ctx.ui.Button size="small" variant="ghost" onClick={() => void reveal(status.latest?.store.path)}>
+                Reveal store
               </ctx.ui.Button>
-              <Show when={detail.latest?.paths?.body !== undefined}>
-                <ctx.ui.Button size="small" variant="ghost" onClick={() => void revealBody()}>
-                  Reveal body
-                </ctx.ui.Button>
-              </Show>
             </div>
           </>
         }
       >
         <div data-slot="pl-detail-head">
-          <ctx.ui.Button size="small" variant="ghost" onClick={() => setSelected(undefined)}>
+          <ctx.ui.Button size="small" variant="ghost" onClick={closeEntry}>
             ← Back
           </ctx.ui.Button>
           <span data-slot="pl-subtitle" title={selected() ? entryTitle(selected()!) : ""}>
             {selected() ? entryTitle(selected()!) : ""}
           </span>
         </div>
-        <div data-slot="pl-detail">
+        <div
+          data-slot="pl-detail"
+          ref={(element) => {
+            detailScroller = element
+          }}
+          tabIndex={0}
+        >
           <Show when={detail.loading}>
-            <div data-slot="pl-loading">Loading the record…</div>
+            <div data-slot="pl-loading">Loading the request…</div>
           </Show>
           <Show when={detail.error !== undefined}>
             <div data-slot="pl-error">{displayText(errorMessage(detail.error), 800)}</div>
           </Show>
-          <Show when={detail.latest?.stale === true}>
-            <div data-slot="pl-warning">The log changed under the viewer. Refresh the list and open the record again.</div>
+          <Show when={currentDetail()?.truncated === true}>
+            <div data-slot="pl-warning">
+              {currentDetail()?.moreAvailable === true
+                ? `The request is ${formatBytes(currentDetail()?.fullBytes ?? currentDetail()?.bytes ?? 0)} and is truncated at the ${formatBytes(MAX_RECORD_BYTES)} read budget. Load the complete entry, or use Reveal request/body.`
+                : `The request is ${formatBytes(currentDetail()?.fullBytes ?? currentDetail()?.bytes ?? 0)}${
+                    (currentDetail()?.fullBytes ?? 0) > MAX_FULL_RECORD_BYTES
+                      ? `, larger than the ${formatBytes(MAX_FULL_RECORD_BYTES)} viewer limit`
+                      : "; it is still truncated for display"
+                  }. Use Reveal request or Reveal body to inspect the stored files.`}
+            </div>
           </Show>
-          <For each={detailSections()}>
-            {(section) => (
-              <section data-slot="pl-section" data-tone={section.tone ?? "metadata"}>
-                <div data-slot="pl-section-title">{section.title}</div>
-                <SectionBody section={section} />
-              </section>
-            )}
-          </For>
-          <Show when={detail.latest?.truncated === true}>
-            <div data-slot="pl-warning">The record is larger than the 2 MB view budget.</div>
-          </Show>
+          <SectionList
+            sections={detailSections()}
+            expanded={expanded()}
+            expandedTexts={expandedTexts()}
+            collapsed={collapsedSections()}
+            onToggle={toggleSection}
+            onCollapse={toggleCollapse}
+          />
           <div data-slot="pl-footer">
-            <ctx.ui.Button size="small" variant="neutral" disabled={detail.latest === undefined} onClick={() => void copyRecord()}>
+            <ctx.ui.Button size="small" variant="neutral" disabled={currentDetail() === undefined} onClick={() => void copyRecord()}>
               Copy JSON
             </ctx.ui.Button>
-            <ctx.ui.Button size="small" variant="ghost" onClick={() => void reveal(status.latest?.file.path)}>
-              {isV2() ? "Reveal store" : "Reveal file"}
+            <Show when={currentDetail()?.moreAvailable === true}>
+              <ctx.ui.Button size="small" variant="neutral" busy={detail.loading} onClick={loadComplete}>
+                Load complete entry
+              </ctx.ui.Button>
+            </Show>
+            <ctx.ui.Button size="small" variant="ghost" onClick={() => void revealRequest()}>
+              Reveal request
+            </ctx.ui.Button>
+            <Show when={currentDetail()?.paths?.body !== undefined}>
+              <ctx.ui.Button size="small" variant="ghost" onClick={() => void revealBody()}>
+                Reveal body
+              </ctx.ui.Button>
+            </Show>
+            <ctx.ui.Button size="small" variant="ghost" onClick={() => void reveal(status.latest?.store.path)}>
+              Reveal store
             </ctx.ui.Button>
             <ctx.ui.Button size="small" variant="ghost" onClick={refresh}>
               Refresh

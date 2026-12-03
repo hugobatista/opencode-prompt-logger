@@ -1,9 +1,4 @@
-/** One NDJSON line, as parsed by the writer and the reader. */
-export type LogRecord = Record<string, unknown>
-
-/** Which file the viewer is reading. */
-export type LogSource = "current" | "backup"
-
+/** The provider, model and optional variant of one request. */
 export type ModelRef = {
   readonly providerID?: string
   readonly id?: string
@@ -11,13 +6,15 @@ export type ModelRef = {
 }
 
 /**
- * Index entry for one NDJSON line. It carries only what the list and the
+ * Index entry for one model request. It carries only what the list and the
  * filters need - never the prompt, the messages or the HTTP body.
  */
 export type LogSummary = {
-  /** Byte offset of the first character of the line. */
-  readonly offset: number
-  /** Byte length of the line, including the trailing newline. */
+  /** Opaque key of the v2 request. */
+  readonly key: string
+  /** Stable pagination cursor: request time plus request ID. */
+  readonly cursor: string
+  /** Logical size of the request: system prompt, messages and tools. */
   readonly bytes: number
   readonly at: string | null
   readonly type: string | null
@@ -25,24 +22,16 @@ export type LogSummary = {
   readonly sessionID: string | null
   readonly agent: string | null
   readonly model: ModelRef | null
-  /** Request URL, on `http` records. */
+  /** Request URL, when the request has an HTTP body. */
   readonly url: string | null
-  /** Opaque key for a v2 request; absent on v1 entries. */
-  readonly key?: string
-  /** Stable pagination cursor for a v2 request. */
-  readonly cursor?: string
-  /** Message count on a v2 assembled request. */
+  /** Message count on an assembled request. */
   readonly messages?: number
-  /** Wire body size on a v2 request with an HTTP body. */
+  /** Wire body size on a request with an HTTP body. */
   readonly bodyBytes?: number
   readonly hasBody?: boolean
 }
 
-/** Summary fields a writer can produce before the line is on disk. */
-export type SummaryFields = Omit<LogSummary, "offset" | "bytes">
-
 export type LogFilters = {
-  readonly source?: LogSource
   readonly sessionID?: string
   readonly type?: string
   readonly kind?: string
@@ -52,15 +41,23 @@ export type LogFilters = {
   readonly query?: string
 }
 
-export type IndexState = "cold" | "scanning" | "warm" | "error"
+export type SearchInput = LogFilters & {
+  readonly query: string
+  readonly limit?: number
+  readonly ignoreCase?: boolean
+  readonly budgetBytes?: number
+  readonly budgetMs?: number
+}
 
-export type IndexInfo = {
-  readonly armed: boolean
-  readonly state: IndexState
-  readonly entries: number
-  readonly scannedTo: number
-  readonly size: number
-  readonly capped: boolean
-  readonly lastScanMs: number
+export type SearchMatch = {
+  readonly entry: LogSummary
+  readonly snippet: string
+}
+
+export type SearchOutput = {
+  readonly matches: readonly SearchMatch[]
+  readonly partial: boolean
+  readonly scannedBytes: number
+  readonly skipped: number
   readonly error: string | null
 }
