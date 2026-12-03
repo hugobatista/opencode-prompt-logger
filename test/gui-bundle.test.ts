@@ -1,12 +1,21 @@
 import { afterAll, beforeAll, describe, expect, mock, test } from "bun:test"
-import { existsSync, readFileSync } from "node:fs"
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { GlobalRegistrator } from "@happy-dom/global-registrator"
 
 /**
- * Evaluate the published desktop bundle the way the app does: one CommonJS
- * function whose `require` is the app's shared-module map. This catches a
+ * Load the published desktop bundle the way the app does: a real CommonJS
+ * loader whose `require` only serves the app's shared modules. This catches a
  * bundle that builds but fails at startup (a module-scope DOM call, a missing
  * shared module, a broken `Plugin.define`) before a Desktop window sees it.
  *
@@ -15,6 +24,43 @@ import { GlobalRegistrator } from "@happy-dom/global-registrator"
  */
 const root = join(import.meta.dir, "..")
 const bundlePath = join(root, "dist", "gui-experimental.cjs")
+const hostSpecifiers = ["solid-js", "solid-js/web", "@opencode/plugin/gui", "@opencode/plugin/rpc"] as const
+
+function writeHostModules(dir: string, modules: Record<string, unknown>): void {
+  ;(globalThis as { __GUI_BUNDLE_MODULES__?: Record<string, unknown> }).__GUI_BUNDLE_MODULES__ = modules
+
+  const solid = join(dir, "node_modules", "solid-js")
+  mkdirSync(solid, { recursive: true })
+  writeFileSync(
+    join(solid, "package.json"),
+    JSON.stringify({
+      name: "solid-js",
+      version: "0.0.0",
+      exports: {
+        ".": { require: "./index.cjs", default: "./index.cjs" },
+        "./web": { require: "./web.cjs", default: "./web.cjs" },
+      },
+    }),
+  )
+  writeFileSync(join(solid, "index.cjs"), 'module.exports = globalThis.__GUI_BUNDLE_MODULES__["solid-js"]')
+  writeFileSync(join(solid, "web.cjs"), 'module.exports = globalThis.__GUI_BUNDLE_MODULES__["solid-js/web"]')
+
+  const plugin = join(dir, "node_modules", "@opencode", "plugin")
+  mkdirSync(plugin, { recursive: true })
+  writeFileSync(
+    join(plugin, "package.json"),
+    JSON.stringify({
+      name: "@opencode/plugin",
+      version: "0.0.0",
+      exports: {
+        "./gui": { require: "./gui.cjs", default: "./gui.cjs" },
+        "./rpc": { require: "./rpc.cjs", default: "./rpc.cjs" },
+      },
+    }),
+  )
+  writeFileSync(join(plugin, "gui.cjs"), 'module.exports = globalThis.__GUI_BUNDLE_MODULES__["@opencode/plugin/gui"]')
+  writeFileSync(join(plugin, "rpc.cjs"), 'module.exports = globalThis.__GUI_BUNDLE_MODULES__["@opencode/plugin/rpc"]')
+}
 
 function element(tag: string, props: Record<string, unknown>): HTMLElement {  const node = document.createElement(tag)
   const read = (value: unknown): unknown => (typeof value === "function" ? (value as () => unknown)() : value)
@@ -49,6 +95,8 @@ if (existsSync(bundlePath)) {
   describe("the built Desktop bundle", () => {
     let webClient: typeof import("solid-js/web")
     let modules: Record<string, unknown>
+    let tempDir: string | undefined
+    let loads = 0
     // The internal context is intentionally not part of the public SDK.
     let PluginContext: { Provider: any }
 
@@ -67,24 +115,25 @@ if (existsSync(bundlePath)) {
       PluginContext = (
         await import(join(root, "node_modules", "@opencode/plugin", "dist", "gui", "internal.js"))
       ).PluginContext
+      tempDir = mkdtempSync(join(tmpdir(), "opencode-prompt-logger-gui-"))
+      writeHostModules(tempDir, modules)
     })
 
     afterAll(() => {
+      delete (globalThis as { __GUI_BUNDLE_MODULES__?: Record<string, unknown> }).__GUI_BUNDLE_MODULES__
+      if (tempDir !== undefined) rmSync(tempDir, { recursive: true, force: true })
       GlobalRegistrator.unregister()
     })
 
     function loadPlugin(): { setup?: (ctx: unknown) => (() => void) | void } | undefined {
-      const code = readFileSync(bundlePath, "utf8")
-      const module = { exports: {} as Record<string, unknown> }
-      new Function("require", "module", "exports", code)(
-        (name: string) => {
-          if (!(name in modules)) throw new Error(`the GUI bundle requires an unexpected module: ${name}`)
-          return modules[name]
-        },
-        module,
-        module.exports,
-      )
-      return module.exports.default as { setup?: (ctx: unknown) => (() => void) | void } | undefined
+      if (tempDir === undefined) throw new Error("the bundle loader was not initialized")
+      // A unique copy per load gives every test a fresh module instance, like a
+      // new Desktop window, without depending on the CommonJS cache.
+      const copy = join(tempDir, `gui-experimental-${loads++}.cjs`)
+      copyFileSync(bundlePath, copy)
+      return (require(copy) as {
+        default?: { setup?: (ctx: unknown) => (() => void) | void }
+      }).default
     }
 
     function resolveItems(
@@ -128,6 +177,13 @@ if (existsSync(bundlePath)) {
       })
       return { plugin, contributions, ...(cleanup === undefined ? {} : { cleanup }) }
     }
+
+    test("requires only the host modules", () => {
+      const required = [...readFileSync(bundlePath, "utf8").matchAll(/require\(\s*["']([^"']+)["']\s*\)/g)]
+        .map((match) => match[1])
+        .filter((name): name is string => name !== undefined)
+      expect([...new Set(required)].sort()).toEqual([...hostSpecifiers].sort())
+    })
 
     test("evaluates to a Plugin.define with a setup", async () => {
       const { plugin, contributions } = setupPlugin()
