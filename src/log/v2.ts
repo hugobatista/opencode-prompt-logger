@@ -53,34 +53,16 @@ export type V2Retention = {
   readonly maxSessions: number
 }
 
-/** The retention budget, with the configured disk budget as the total cap. */
-export function resolveRetention(
-  options: {
-    readonly diskBudget?: number | false
-    readonly retention?: {
-      readonly maxTotalBytes?: number | false
-      readonly maxAgeDays?: number
-      readonly maxSessions?: number
-    }
-  },
-  effectiveDiskBudget: number,
-): V2Retention {
-  const configured = options.retention?.maxTotalBytes
-  const maxTotalBytes =
-    configured === false
-      ? Number.POSITIVE_INFINITY
-      : typeof configured === "number" && Number.isFinite(configured) && configured > 0
-        ? Math.floor(configured)
-        : effectiveDiskBudget > 0
-          ? effectiveDiskBudget
-          : Number.POSITIVE_INFINITY
-  const maxAgeDays = options.retention?.maxAgeDays ?? 30
-  const maxSessions = options.retention?.maxSessions ?? 200
+/** The retention policy derived from the effective settings. */
+export function resolveRetention(settings: {
+  readonly diskBudget: number
+  readonly retentionMaxAgeDays: number
+  readonly retentionMaxSessions: number
+}): V2Retention {
   return {
-    maxTotalBytes,
-    maxAgeDays: Number.isFinite(maxAgeDays) && maxAgeDays > 0 ? maxAgeDays : 0,
-    maxSessions:
-      Number.isFinite(maxSessions) && maxSessions > 0 ? Math.floor(maxSessions) : Number.POSITIVE_INFINITY,
+    maxTotalBytes: settings.diskBudget > 0 ? settings.diskBudget : Number.POSITIVE_INFINITY,
+    maxAgeDays: settings.retentionMaxAgeDays,
+    maxSessions: settings.retentionMaxSessions > 0 ? settings.retentionMaxSessions : Number.POSITIVE_INFINITY,
   }
 }
 

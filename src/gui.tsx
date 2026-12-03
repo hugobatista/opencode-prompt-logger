@@ -128,7 +128,7 @@ export default Plugin.define({
             )
             ctx.toast.show({
               title: "Prompt logger",
-              description: `logging: ${scopeLabel(result.sessionScope, result.effective.enabled, session.id)}`,
+              description: `logging: ${scopeLabel(result.sessionScope, result.settings.enabled, session.id)}`,
               variant: "success",
             })
           } catch (cause) {
@@ -194,6 +194,12 @@ export default Plugin.define({
             keywords: "file path location directory",
           },
           {
+            id: "directory-setting",
+            title: "Configured directory",
+            description: "Storage root used after the next server start",
+            keywords: "directory path storage restart apply",
+          },
+          {
             id: "size",
             title: "Storage size",
             description: "Bytes used by every session and body blob",
@@ -213,9 +219,9 @@ export default Plugin.define({
           },
           {
             id: "reset",
-            title: "Reset runtime settings",
-            description: "Return to the values in opencode.json(c)",
-            keywords: "reset overrides config",
+            title: "Reset settings",
+            description: "Restore the built-in defaults",
+            keywords: "reset defaults",
           },
           {
             id: "delete-all",

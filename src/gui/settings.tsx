@@ -1,8 +1,8 @@
 /** @jsxImportSource solid-js */
-import { Show, createMemo, createSignal } from "solid-js"
+import { Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js"
 import { createLatest, usePlugin } from "@opencode/plugin/gui"
 import { CONTRACT_VERSION, type UpdateSessionScopeRequest } from "../rpc"
-import type { SettingsOverrides } from "../settings"
+import type { Settings } from "../settings"
 import { promptLogApi } from "../rpc-client"
 import { errorMessage, warningLabel } from "../ui-support"
 import { displayText, formatBytes } from "../view-model"
@@ -30,6 +30,18 @@ export function LogSettings() {
     return { client: ctx.client }
   })
   const status = createLatest(source, (value, signal) => promptLogApi(value.client).status(signal))
+  const current = () => status.latest
+  const settings = () => current()?.settings
+
+  createEffect(() => {
+    let unsubscribe: (() => void) | undefined
+    try {
+      unsubscribe = promptLogApi(ctx.client).onSettingsChanged(() => refresh())
+    } catch {
+      // The event stream is optional; the page refreshes after every action.
+    }
+    onCleanup(() => unsubscribe?.())
+  })
 
   function notify(title: string, description: string, variant: "default" | "success" | "error" = "default"): void {
     ctx.toast.show({ title, description: displayText(description, 800), variant })
@@ -39,10 +51,16 @@ export function LogSettings() {
     setTick((value) => value + 1)
   }
 
-  async function apply(input: SettingsOverrides): Promise<void> {
+  function patch(mutate: (next: Settings) => Settings): void {
+    const base = settings()
+    if (base === undefined) return
+    void apply(mutate(base))
+  }
+
+  async function apply(next: Settings): Promise<void> {
     setBusy(true)
     try {
-      await api().updateSettings(input)
+      await api().setSettings(next)
       notify("Prompt logger", "settings saved", "success")
       refresh()
     } catch (cause) {
@@ -56,7 +74,7 @@ export function LogSettings() {
     setBusy(true)
     try {
       const result = await api().updateSessionScope(input)
-      notify("Prompt logger", `logging: ${scopeLabel(result.sessionScope, result.effective.enabled)}`, "success")
+      notify("Prompt logger", `logging: ${scopeLabel(result.sessionScope, result.settings.enabled)}`, "success")
       refresh()
     } catch (cause) {
       notify("Prompt logger", errorMessage(cause), "error")
@@ -68,7 +86,7 @@ export function LogSettings() {
   async function resetSettings(): Promise<void> {
     const confirmed = await ctx.dialogs.confirm({
       title: "Reset the prompt logger settings?",
-      description: "Every runtime override is removed and the options in opencode.json(c) apply again.",
+      description: "Every setting returns to its built-in default. The stored log data is kept.",
       confirm: "Reset",
       danger: true,
     })
@@ -76,7 +94,7 @@ export function LogSettings() {
     setBusy(true)
     try {
       await api().resetSettings()
-      notify("Prompt logger", "settings reset to the configuration file", "success")
+      notify("Prompt logger", "settings reset to defaults", "success")
       refresh()
     } catch (cause) {
       notify("Prompt logger", errorMessage(cause), "error")
@@ -129,10 +147,9 @@ export function LogSettings() {
   }
 
   const maintenance = () => status.latest?.settings.maintenance !== false
-  const current = () => status.latest
 
   const budgetValue = createMemo<string | undefined>(() => {
-    const value = status.latest?.settings.diskBudget.value
+    const value = status.latest?.settings.diskBudget
     if (value === undefined) return undefined
     if (value === 0) return "off"
     const preset = BUDGET_PRESETS.find((entry) => entry.bytes === value)
@@ -144,7 +161,7 @@ export function LogSettings() {
       value: preset.value,
       label: preset.label,
     }))
-    const value = status.latest?.settings.diskBudget.value
+    const value = status.latest?.settings.diskBudget
     if (value !== undefined && value !== 0 && !BUDGET_PRESETS.some((preset) => preset.bytes === value)) {
       options.push({ value: "custom", label: `Custom (${formatBytes(value)})` })
     }
@@ -170,7 +187,7 @@ export function LogSettings() {
 
   const ageOptions = createMemo<readonly { value: string; label: string }[]>(() => {
     const options: { value: string; label: string }[] = AGE_PRESETS.map((preset) => ({ ...preset }))
-    const value = status.latest?.settings.retentionMaxAgeDays?.value
+    const value = status.latest?.settings.retentionMaxAgeDays
     if (value !== undefined && value !== 0 && !AGE_PRESETS.some((preset) => Number(preset.value) === value)) {
       options.push({ value: "custom", label: `Custom (${value} days)` })
     }
@@ -179,7 +196,7 @@ export function LogSettings() {
 
   const sessionOptions = createMemo<readonly { value: string; label: string }[]>(() => {
     const options: { value: string; label: string }[] = SESSION_PRESETS.map((preset) => ({ ...preset }))
-    const value = status.latest?.settings.retentionMaxSessions?.value
+    const value = status.latest?.settings.retentionMaxSessions
     if (value !== undefined && value !== 0 && !SESSION_PRESETS.some((preset) => Number(preset.value) === value)) {
       options.push({ value: "custom", label: `Custom (${value} sessions)` })
     }
@@ -188,17 +205,36 @@ export function LogSettings() {
 
   function changeBudget(value: string): void {
     if (value === "custom") return
-    void apply({ diskBudget: value === "off" ? false : Number(value) })
+    patch((next) => ({ ...next, diskBudget: value === "off" ? 0 : Number(value) }))
   }
 
   function changeRetentionAge(value: string): void {
     if (value === "custom") return
-    void apply({ retentionMaxAgeDays: Number(value) })
+    patch((next) => ({ ...next, retentionMaxAgeDays: Number(value) }))
   }
 
   function changeRetentionSessions(value: string): void {
     if (value === "custom") return
-    void apply({ retentionMaxSessions: Number(value) })
+    patch((next) => ({ ...next, retentionMaxSessions: Number(value) }))
+  }
+
+  async function changeDirectory(): Promise<void> {
+    const value = await ctx.dialogs.prompt({
+      title: "Storage directory",
+      description: "Absolute path, ~ path, or a path relative to the project. Applies on the next server start.",
+      placeholder: settings()?.directory === "" ? "default" : settings()?.directory,
+    })
+    const base = settings()
+    if (value === undefined || base === undefined) return
+    await apply({ ...base, directory: value.trim() })
+    notify("Prompt logger", "storage directory saved; restart the server to apply", "default")
+  }
+
+  async function useDefaultDirectory(): Promise<void> {
+    const base = settings()
+    if (base === undefined) return
+    await apply({ ...base, directory: "" })
+    notify("Prompt logger", "storage directory reset; restart the server to apply", "default")
   }
 
   const scopeDescription = createMemo(() => {
@@ -251,16 +287,14 @@ export function LogSettings() {
         <ctx.ui.SettingsRow
           id="enabled"
           title="Log model requests"
-          description={`Records one row per model call with the assembled system prompt, the messages, the agent, the model and the tool names. Turning it off writes nothing; this viewer and these settings stay available. Origin: ${
-            current()?.settings.enabled.origin ?? "…"
-          }.`}
+          description="Records one row per model call with the assembled system prompt, the messages, the agent, the model and the tool names. Turning it off writes nothing; this viewer and these settings stay available."
         >
           <ctx.ui.Switch
             label="Log model requests"
             hideLabel
-            checked={current()?.settings.enabled.value ?? false}
+            checked={current()?.settings.enabled ?? false}
             disabled={busy() || current() === undefined}
-            onChange={(checked) => void apply({ enabled: checked })}
+            onChange={(checked) => patch((next) => ({ ...next, enabled: checked }))}
           />
         </ctx.ui.SettingsRow>
         <Show when={current()?.sessionScope !== undefined}>
@@ -288,16 +322,14 @@ export function LogSettings() {
         <ctx.ui.SettingsRow
           id="http"
           title="Log HTTP bodies"
-          description={`Stores the exact bytes the provider received and links them to the assembled request. Gzip, deflate, brotli and binary bodies are preserved and decoded only when opened. Off by default; this is usually the largest part of the store. Origin: ${
-            current()?.settings.http.origin ?? "…"
-          }.`}
+          description="Stores the exact bytes the provider received and links them to the assembled request. Gzip, deflate, brotli and binary bodies are preserved and decoded only when opened. Off by default; this is usually the largest part of the store."
         >
           <ctx.ui.Switch
             label="Log HTTP bodies"
             hideLabel
-            checked={current()?.settings.http.value ?? false}
+            checked={current()?.settings.http ?? false}
             disabled={busy() || current() === undefined}
-            onChange={(checked) => void apply({ http: checked })}
+            onChange={(checked) => patch((next) => ({ ...next, http: checked }))}
           />
         </ctx.ui.SettingsRow>
         <ctx.ui.SettingsRow
@@ -311,7 +343,7 @@ export function LogSettings() {
             current()?.settings.retention?.maxSessions === null
               ? "unlimited sessions"
               : `at most ${current()?.settings.retention?.maxSessions ?? "…"} sessions`
-          }. Origin: ${current()?.settings.diskBudget.origin ?? "…"}.`}
+          }.`}
         >
           <ctx.ui.Select
             label="Retention budget"
@@ -325,13 +357,11 @@ export function LogSettings() {
         <ctx.ui.SettingsRow
           id="retention-age"
           title="Retention age"
-          description={`Sessions whose last write is older than this are removed when retention runs. Zero means unlimited. Origin: ${
-            current()?.settings.retentionMaxAgeDays?.origin ?? "…"
-          }.`}
+          description="Sessions whose last write is older than this are removed when retention runs. Zero means unlimited."
         >
           <ctx.ui.Select
             label="Retention age"
-            value={current()?.settings.retentionMaxAgeDays?.value === 0 ? "0" : String(current()?.settings.retentionMaxAgeDays?.value ?? "")}
+            value={current()?.settings.retentionMaxAgeDays === 0 ? "0" : String(current()?.settings.retentionMaxAgeDays ?? "")}
             placeholder="Loading…"
             options={ageOptions()}
             disabled={busy() || current() === undefined}
@@ -341,13 +371,11 @@ export function LogSettings() {
         <ctx.ui.SettingsRow
           id="retention-sessions"
           title="Retention session count"
-          description={`Retention keeps at most this many sessions after the age and byte limits are applied. Zero means unlimited. Origin: ${
-            current()?.settings.retentionMaxSessions?.origin ?? "…"
-          }.`}
+          description="Retention keeps at most this many sessions after the age and byte limits are applied. Zero means unlimited."
         >
           <ctx.ui.Select
             label="Retention session count"
-            value={current()?.settings.retentionMaxSessions?.value === 0 ? "0" : String(current()?.settings.retentionMaxSessions?.value ?? "")}
+            value={current()?.settings.retentionMaxSessions === 0 ? "0" : String(current()?.settings.retentionMaxSessions ?? "")}
             placeholder="Loading…"
             options={sessionOptions()}
             disabled={busy() || current() === undefined}
@@ -356,8 +384,8 @@ export function LogSettings() {
         </ctx.ui.SettingsRow>
         <ctx.ui.SettingsRow
           id="reset"
-          title="Reset runtime settings"
-          description="Removes every viewer override for logging, HTTP capture and the retention budget, and applies the values in opencode.json(c) again. It does not delete any log data."
+          title="Reset settings"
+          description="Restores logging, HTTP capture, the disk budget, retention and the storage directory to their built-in defaults. It does not delete any log data."
         >
           <ctx.ui.Button size="small" variant="neutral" disabled={busy()} onClick={() => void resetSettings()}>
             Reset
@@ -387,6 +415,36 @@ export function LogSettings() {
           </div>
         </ctx.ui.SettingsRow>
         <ctx.ui.SettingsRow
+          id="directory-setting"
+          title="Configured directory"
+          description={
+            current() === undefined
+              ? "loading…"
+              : current()!.settings.directory === ""
+                ? "The platform default is used. A change applies on the next server start."
+                : `${displayText(current()!.settings.directory, 500)} — applies on the next server start.`
+          }
+        >
+          <div data-slot="pl-row-actions">
+            <ctx.ui.Button
+              size="small"
+              variant="ghost"
+              disabled={busy() || current() === undefined}
+              onClick={() => void changeDirectory()}
+            >
+              Change
+            </ctx.ui.Button>
+            <ctx.ui.Button
+              size="small"
+              variant="ghost"
+              disabled={busy() || current() === undefined || current()?.settings.directory === ""}
+              onClick={() => void useDefaultDirectory()}
+            >
+              Use default
+            </ctx.ui.Button>
+          </div>
+        </ctx.ui.SettingsRow>
+        <ctx.ui.SettingsRow
           id="size"
           title="Storage size"
           description={
@@ -407,7 +465,7 @@ export function LogSettings() {
         <ctx.ui.SettingsRow
           id="maintenance"
           title="Delete actions"
-          description={`When disabled, every destructive action in this page and in the panel is refused. It is set by the maintenance option in opencode.json(c), not by this page. Current state: ${
+          description={`When disabled, every destructive action in this page and in the panel is refused. It is a server policy set by the maintenance option in the plugin configuration; it is intentionally not editable here. Current state: ${
             maintenance() ? "enabled" : "disabled"
           }.`}
         >

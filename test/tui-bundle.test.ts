@@ -27,6 +27,7 @@ if (existsSync(bundle)) {
       const slots: Array<Record<string, unknown>> = []
       const pages: Array<Record<string, unknown>> = []
       const layers: Array<{ commands?: Array<Record<string, unknown>> }> = []
+      const navigations: unknown[] = []
       const ctx = {
         ui: {
           slot: (claim: Record<string, unknown>) => {
@@ -38,7 +39,9 @@ if (existsSync(bundle)) {
               pages.push(page)
               return () => {}
             },
-            navigate: () => {},
+            navigate: (route: unknown) => {
+              navigations.push(route)
+            },
             current: () => ({ type: "home" }),
           },
           panel: { open: () => true, current: () => undefined, close: () => {} },
@@ -60,6 +63,12 @@ if (existsSync(bundle)) {
       expect(layers).toHaveLength(1)
       expect(layers[0]?.commands?.[0]?.slash).toEqual({ name: "prompt-log" })
       expect(layers[0]?.commands?.[1]?.title).toBe("Prompt logger settings")
+      ;(layers[0]?.commands?.[1] as { run?: () => void }).run?.()
+      expect(navigations).toContainEqual({
+        type: "plugin",
+        name: "prompt-logger",
+        data: { settings: true },
+      })
       cleanup?.()
     })
   })

@@ -182,6 +182,7 @@ export function LogPanel(props: Props) {
     const client = props.session.server.client
     const directory = props.session.directory
     let unsubscribe: (() => void) | undefined
+    let unsubscribeSettings: (() => void) | undefined
     try {
       unsubscribe = promptLogApi(client, { directory }).onChanged((event) => {
         if (event.store !== status.latest?.store.path) return
@@ -192,10 +193,16 @@ export function LogPanel(props: Props) {
         }
         if (live()) setTick((value) => value + 1)
       })
+      unsubscribeSettings = promptLogApi(client, { directory }).onSettingsChanged(() => {
+        setTick((value) => value + 1)
+      })
     } catch {
       // The event stream is optional; polling is the fallback.
     }
-    onCleanup(() => unsubscribe?.())
+    onCleanup(() => {
+      unsubscribe?.()
+      unsubscribeSettings?.()
+    })
   })
 
   createEffect(
@@ -287,7 +294,7 @@ export function LogPanel(props: Props) {
     setExpandedTexts({})
     setCollapsedSections(new Set<number>())
     setFullRead(false)
-    setDetailHttpEnabled(status.latest?.settings.http.value)
+    setDetailHttpEnabled(status.latest?.settings.http)
     setSelected(entry)
   }
 
@@ -434,7 +441,7 @@ export function LogPanel(props: Props) {
       )
       notify(
         "Prompt log",
-        `logging: ${scopeLabel(result.sessionScope, result.effective.enabled, props.session.id)}`,
+        `logging: ${scopeLabel(result.sessionScope, result.settings.enabled, props.session.id)}`,
         "success",
       )
       setTick((value) => value + 1)
@@ -464,7 +471,7 @@ export function LogPanel(props: Props) {
     const current = status.latest
     if (current === undefined) return "waiting for the prompt logger rpc…"
     const logging =
-      current.settings.enabled.value === false
+      current.settings.enabled === false
         ? " · logging off"
         : current.sessionScope !== undefined && current.sessionScope.mode === "only"
           ? ` · logging ${scopeLabel(current.sessionScope, true, props.session.id)}`
@@ -482,7 +489,7 @@ export function LogPanel(props: Props) {
   function loggingHint(): string | undefined {
     const current = status.latest
     if (current === undefined) return undefined
-    if (current.settings.enabled.value === false) {
+    if (current.settings.enabled === false) {
       return "Logging is off. Enable it in Settings, then send a prompt."
     }
     const scope = current.sessionScope

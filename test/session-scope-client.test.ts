@@ -3,12 +3,13 @@ import type { PromptLogApi } from "../src/rpc-client"
 import type { SessionScope } from "../src/session-scope"
 import { toggleSessionArmed } from "../src/session-scope-client"
 
-const EFFECTIVE = {
+const SETTINGS = {
   enabled: true,
   http: false,
   diskBudget: 0,
   retentionMaxAgeDays: 0,
   retentionMaxSessions: 0,
+  directory: "",
 } as const
 
 function fakeApi(scope: SessionScope, calls: unknown[]): PromptLogApi {
@@ -16,7 +17,7 @@ function fakeApi(scope: SessionScope, calls: unknown[]): PromptLogApi {
     status: async () => ({ sessionScope: scope }),
     updateSessionScope: async (input: unknown) => {
       calls.push(input)
-      return { sessionScope: scope, effective: EFFECTIVE }
+      return { sessionScope: scope, settings: SETTINGS }
     },
   } as unknown as PromptLogApi
 }

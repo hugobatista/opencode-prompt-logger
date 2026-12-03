@@ -1,9 +1,15 @@
 import { Rpc } from "@opencode/plugin/rpc"
 import type { SessionScope, SessionScopeChange } from "./session-scope"
-import type { EffectiveSettings, SettingOrigin, SettingsOverrides } from "./settings"
+import {
+  MAX_SETTINGS_DIRECTORY,
+  MAX_SETTINGS_DISK_BUDGET,
+  MAX_SETTINGS_RETENTION_DAYS,
+  MAX_SETTINGS_RETENTION_SESSIONS,
+  type Settings,
+} from "./settings"
 import type { LogSummary, SearchMatch } from "./log/types"
 
-export const CONTRACT_VERSION = 5
+export const CONTRACT_VERSION = 6
 
 export type StoreStatusView = {
   readonly path: string
@@ -25,26 +31,22 @@ export type CacheView = {
   readonly error: string | null
 }
 
+/** Settings plus the computed retention policy and the server-only maintenance policy. */
+export type StatusSettings = Settings & {
+  /** Server policy from the configuration, not editable from the viewer. */
+  readonly maintenance: boolean
+  /** Effective retention policy. `null` means unlimited. */
+  readonly retention: {
+    readonly maxTotalBytes: number | null
+    readonly maxAgeDays: number
+    readonly maxSessions: number | null
+  }
+}
+
 export type StatusResponse = {
   readonly version: number
   readonly store: StoreStatusView
-  readonly settings: {
-    readonly enabled: { readonly value: boolean; readonly origin: SettingOrigin }
-    readonly http: { readonly value: boolean; readonly origin: SettingOrigin }
-    readonly diskBudget: { readonly value: number; readonly origin: SettingOrigin }
-    readonly directory: { readonly value: string; readonly origin: "config" | "default" }
-    readonly maintenance: boolean
-    /** Runtime retention age limit in days (0 = unlimited). */
-    readonly retentionMaxAgeDays: { readonly value: number; readonly origin: SettingOrigin }
-    /** Runtime session-count limit (0 = unlimited). */
-    readonly retentionMaxSessions: { readonly value: number; readonly origin: SettingOrigin }
-    /** Effective retention policy. `null` means unlimited. */
-    readonly retention: {
-      readonly maxTotalBytes: number | null
-      readonly maxAgeDays: number
-      readonly maxSessions: number | null
-    }
-  }
+  readonly settings: StatusSettings
   /** Which sessions are written while logging is enabled. */
   readonly sessionScope: SessionScope
   readonly cache: CacheView
@@ -131,16 +133,13 @@ export type TruncateResponse = {
   readonly bytesFreed: number
 }
 
-export type UpdateSettingsRequest = SettingsOverrides
-
-export type UpdateSettingsResponse = {
-  readonly overrides: SettingsOverrides
-  readonly effective: EffectiveSettings
+export type SettingsResponse = {
+  readonly settings: Settings
+  readonly sessionScope: SessionScope
 }
 
-export type ResetSettingsResponse = {
-  readonly overrides: SettingsOverrides
-  readonly effective: EffectiveSettings
+export type SetSettingsRequest = {
+  readonly settings: Settings
 }
 
 /** The scope transition accepted by `updateSessionScope`. */
@@ -149,8 +148,10 @@ export type UpdateSessionScopeRequest = SessionScopeChange
 export type UpdateSessionScopeResponse = {
   readonly sessionScope: SessionScope
   /** Selecting a session while logging is off turns the master switch on. */
-  readonly effective: EffectiveSettings
+  readonly settings: Settings
 }
+
+export type SettingsChangedEvent = SettingsResponse
 
 export type ChangedReason = "append" | "truncate" | "error"
 
@@ -227,23 +228,44 @@ const cacheSchema = {
   additionalProperties: false,
 } as const
 
-const settingSchema = {
+const settingsSchema = {
   type: "object",
   properties: {
-    value: { anyOf: [{ type: "boolean" }, { type: "number" }] },
-    origin: { type: "string", enum: ["config", "override"] },
+    enabled: { type: "boolean" },
+    http: { type: "boolean" },
+    diskBudget: { type: "number", minimum: 0, maximum: MAX_SETTINGS_DISK_BUDGET },
+    retentionMaxAgeDays: { type: "number", minimum: 0, maximum: MAX_SETTINGS_RETENTION_DAYS },
+    retentionMaxSessions: { type: "number", minimum: 0, maximum: MAX_SETTINGS_RETENTION_SESSIONS },
+    directory: { type: "string", maxLength: MAX_SETTINGS_DIRECTORY },
   },
-  required: ["value", "origin"],
+  required: [
+    "enabled",
+    "http",
+    "diskBudget",
+    "retentionMaxAgeDays",
+    "retentionMaxSessions",
+    "directory",
+  ],
   additionalProperties: false,
 } as const
 
-const directorySettingSchema = {
+const statusSettingsSchema = {
   type: "object",
   properties: {
-    value: { type: "string" },
-    origin: { type: "string", enum: ["config", "default"] },
+    ...settingsSchema.properties,
+    maintenance: { type: "boolean" },
+    retention: {
+      type: "object",
+      properties: {
+        maxTotalBytes: { anyOf: [{ type: "number" }, { type: "null" }] },
+        maxAgeDays: { type: "number" },
+        maxSessions: { anyOf: [{ type: "number" }, { type: "null" }] },
+      },
+      required: ["maxTotalBytes", "maxAgeDays", "maxSessions"],
+      additionalProperties: false,
+    },
   },
-  required: ["value", "origin"],
+  required: [...settingsSchema.required, "maintenance", "retention"],
   additionalProperties: false,
 } as const
 
@@ -258,16 +280,13 @@ const sessionScopeSchema = {
   additionalProperties: false,
 } as const
 
-const effectiveSchema = {
+const settingsResponseSchema = {
   type: "object",
   properties: {
-    enabled: { type: "boolean" },
-    http: { type: "boolean" },
-    diskBudget: { type: "number" },
-    retentionMaxAgeDays: { type: "number" },
-    retentionMaxSessions: { type: "number" },
+    settings: settingsSchema,
+    sessionScope: sessionScopeSchema,
   },
-  required: ["enabled", "http", "diskBudget", "retentionMaxAgeDays", "retentionMaxSessions"],
+  required: ["settings", "sessionScope"],
   additionalProperties: false,
 } as const
 
@@ -303,39 +322,7 @@ export const PromptLogger = Rpc.define({
         properties: {
           version: { type: "number" },
           store: storeStatusSchema,
-          settings: {
-            type: "object",
-            properties: {
-              enabled: settingSchema,
-              http: settingSchema,
-              diskBudget: settingSchema,
-              directory: directorySettingSchema,
-              maintenance: { type: "boolean" },
-              retentionMaxAgeDays: settingSchema,
-              retentionMaxSessions: settingSchema,
-              retention: {
-                type: "object",
-                properties: {
-                  maxTotalBytes: { anyOf: [{ type: "number" }, { type: "null" }] },
-                  maxAgeDays: { type: "number" },
-                  maxSessions: { anyOf: [{ type: "number" }, { type: "null" }] },
-                },
-                required: ["maxTotalBytes", "maxAgeDays", "maxSessions"],
-                additionalProperties: false,
-              },
-            },
-            required: [
-              "enabled",
-              "http",
-              "diskBudget",
-              "directory",
-              "maintenance",
-              "retentionMaxAgeDays",
-              "retentionMaxSessions",
-              "retention",
-            ],
-            additionalProperties: false,
-          },
+          settings: statusSettingsSchema,
           sessionScope: sessionScopeSchema,
           cache: cacheSchema,
           lastWriteAt: { anyOf: [{ type: "string" }, { type: "null" }] },
@@ -474,53 +461,24 @@ export const PromptLogger = Rpc.define({
       },
       errors,
     },
-    updateSettings: {
+    getSettings: {
+      input: { type: "object", properties: {}, additionalProperties: false },
+      output: settingsResponseSchema,
+      errors,
+    },
+    setSettings: {
       input: {
         type: "object",
-        properties: {
-          enabled: { type: "boolean" },
-          http: { type: "boolean" },
-          diskBudget: { anyOf: [{ type: "boolean", enum: [false] }, { type: "number", minimum: 0 }] },
-          // Deprecated alias kept for older clients.
-          rotateBytes: { anyOf: [{ type: "boolean", enum: [false] }, { type: "number", minimum: 0 }] },
-          retentionMaxAgeDays: { type: "number", minimum: 0 },
-          retentionMaxSessions: { type: "number", minimum: 0 },
-        },
+        properties: { settings: settingsSchema },
+        required: ["settings"],
         additionalProperties: false,
       },
-      output: {
-        type: "object",
-        properties: {
-          overrides: {
-            type: "object",
-            properties: {
-              enabled: { type: "boolean" },
-              http: { type: "boolean" },
-              diskBudget: { anyOf: [{ type: "boolean", enum: [false] }, { type: "number" }] },
-              rotateBytes: { anyOf: [{ type: "boolean", enum: [false] }, { type: "number" }] },
-              retentionMaxAgeDays: { type: "number" },
-              retentionMaxSessions: { type: "number" },
-            },
-            additionalProperties: false,
-          },
-          effective: effectiveSchema,
-        },
-        required: ["overrides", "effective"],
-        additionalProperties: false,
-      },
+      output: settingsResponseSchema,
       errors,
     },
     resetSettings: {
       input: { type: "object", properties: {}, additionalProperties: false },
-      output: {
-        type: "object",
-        properties: {
-          overrides: { type: "object", additionalProperties: true },
-          effective: effectiveSchema,
-        },
-        required: ["overrides", "effective"],
-        additionalProperties: false,
-      },
+      output: settingsResponseSchema,
       errors,
     },
     updateSessionScope: {
@@ -537,9 +495,9 @@ export const PromptLogger = Rpc.define({
         type: "object",
         properties: {
           sessionScope: sessionScopeSchema,
-          effective: effectiveSchema,
+          settings: settingsSchema,
         },
-        required: ["sessionScope", "effective"],
+        required: ["sessionScope", "settings"],
         additionalProperties: false,
       },
       errors,
@@ -557,6 +515,9 @@ export const PromptLogger = Rpc.define({
         required: ["store", "reason", "at"],
         additionalProperties: false,
       },
+    },
+    settingsChanged: {
+      schema: settingsResponseSchema,
     },
   },
 })

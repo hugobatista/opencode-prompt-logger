@@ -7,7 +7,7 @@ import { MAX_FULL_RECORD_BYTES } from "../log/limits"
 import { promptLogApi } from "../rpc-client"
 import { errorMessage, warningLabel } from "../ui-support"
 import { CONTRACT_VERSION, type ListResponse, type StatusResponse, type UpdateSessionScopeResponse } from "../rpc"
-import type { SettingsOverrides } from "../settings"
+import type { Settings } from "../settings"
 import { isSelected, scopeLabel } from "../session-scope"
 import { toggleSessionArmed } from "../session-scope-client"
 import { detailLinesForSections } from "../detail-lines"
@@ -91,6 +91,7 @@ export function LogView(props: {
   let pollTimer: ReturnType<typeof setTimeout> | undefined
   let debounceTimer: ReturnType<typeof setTimeout> | undefined
   let unsubscribe: (() => void) | undefined
+  let unsubscribeSettings: (() => void) | undefined
   let disposed = false
   let lastSearchKey = ""
   let lastSearchAt = 0
@@ -237,6 +238,9 @@ export function LogView(props: {
         }, 250)
         ;(debounceTimer as { unref?: () => void }).unref?.()
       })
+      unsubscribeSettings = api().onSettingsChanged(() => {
+        void refreshStatus()
+      })
     } catch {
       // The event stream is optional; the poll below is the fallback.
     }
@@ -282,7 +286,7 @@ export function LogView(props: {
         truncated: result.truncated,
         moreAvailable: result.moreAvailable,
         fullBytes: result.fullBytes,
-        httpEnabled: status()?.settings.http.value,
+        httpEnabled: status()?.settings.http,
       })
       // A full load should reveal more than the 16 KB preview straight away.
       setExpanded(full)
@@ -383,9 +387,9 @@ export function LogView(props: {
     }
   }
 
-  async function applySettings(input: SettingsOverrides): Promise<void> {
+  async function applySettings(next: Settings): Promise<void> {
     try {
-      await api().updateSettings(input)
+      await api().setSettings(next)
       toast("settings saved", "success")
       await refreshStatus()
     } catch (cause) {
@@ -396,7 +400,7 @@ export function LogView(props: {
   async function applySessionScope(run: () => Promise<UpdateSessionScopeResponse>): Promise<void> {
     try {
       const result = await run()
-      toast(`logging: ${scopeLabel(result.sessionScope, result.effective.enabled, props.sessionID)}`, "success")
+      toast(`logging: ${scopeLabel(result.sessionScope, result.settings.enabled, props.sessionID)}`, "success")
       await refreshStatus()
     } catch (cause) {
       toast(errorMessage(cause), "warning")
@@ -418,12 +422,12 @@ export function LogView(props: {
       toast("the prompt logger status is not available yet", "warning")
       return
     }
-    const origin = (value: { origin: "config" | "override" }): string => value.origin
+    const settings = current.settings
     const choice = await props.ctx.ui.dialog.select<string>({
       title: "Prompt logger settings",
       options: [
         {
-          title: `Logging: ${current.settings.enabled.value ? "on" : "off"} (${origin(current.settings.enabled)})`,
+          title: `Logging: ${settings.enabled ? "on" : "off"}`,
           description:
             "Record one assembled request per model call: system prompt, messages, agent, model and tools. Off writes nothing and keeps the viewer available.",
           value: "enabled",
@@ -431,7 +435,7 @@ export function LogView(props: {
         {
           title:
             props.sessionID === undefined
-              ? `Session scope: ${scopeLabel(current.sessionScope, current.settings.enabled.value)}`
+              ? `Session scope: ${scopeLabel(current.sessionScope, settings.enabled)}`
               : `Log only this session: ${isSelected(current.sessionScope, props.sessionID) ? "on" : "off"}`,
           description:
             props.sessionID === undefined
@@ -440,56 +444,56 @@ export function LogView(props: {
           value: "sessionScope",
         },
         {
-          title: `HTTP bodies: ${current.settings.http.value ? "on" : "off"} (${origin(current.settings.http)})`,
+          title: `HTTP bodies: ${settings.http ? "on" : "off"}`,
           description:
             "Capture the exact provider request body as bytes and link it to the assembled request. Gzip and binary bodies stay lossless. Usually the largest part of the store.",
           value: "http",
         },
         {
-          title: `Disk budget: ${budgetLabel(current.settings.diskBudget.value)} (${origin(current.settings.diskBudget)})`,
+          title: `Disk budget: ${budgetLabel(settings.diskBudget)}`,
           description: `Total size of all sessions. Oldest sessions are deleted first. Also keeps sessions for at most ${
-            current.settings.retention?.maxAgeDays === 0
-              ? "unlimited time"
-              : `${current.settings.retention?.maxAgeDays ?? "…"} days`
+            settings.retention.maxAgeDays === 0 ? "unlimited time" : `${settings.retention.maxAgeDays} days`
           } and ${
-            current.settings.retention?.maxSessions === null
+            settings.retention.maxSessions === null
               ? "unlimited sessions"
-              : `${current.settings.retention?.maxSessions ?? "…"} sessions`
+              : `${settings.retention.maxSessions} sessions`
           }.`,
           value: "budget",
         },
         {
-          title: "Reset to the configuration file",
-          description:
-            "Remove every runtime override for logging, HTTP capture, the disk budget and retention limits. Applies opencode.json(c) again; does not delete data.",
-          value: "reset",
-        },
-        {
           title: `Retention age: ${
-            current.settings.retentionMaxAgeDays?.value === 0
-              ? "unlimited"
-              : `${current.settings.retentionMaxAgeDays?.value ?? "…"} days`
-          } (${origin(current.settings.retentionMaxAgeDays ?? { origin: "config" })})`,
+            settings.retentionMaxAgeDays === 0 ? "unlimited" : `${settings.retentionMaxAgeDays} days`
+          }`,
           description:
-            "Delete sessions whose last write is older than this when retention runs. Zero means unlimited. This is a runtime override.",
+            "Delete sessions whose last write is older than this when retention runs. Zero means unlimited.",
           value: "age",
         },
         {
           title: `Retention sessions: ${
-            current.settings.retentionMaxSessions?.value === 0
-              ? "unlimited"
-              : `${current.settings.retentionMaxSessions?.value ?? "…"} sessions`
-          } (${origin(current.settings.retentionMaxSessions ?? { origin: "config" })})`,
+            settings.retentionMaxSessions === 0 ? "unlimited" : `${settings.retentionMaxSessions} sessions`
+          }`,
           description:
-            "Keep at most this many sessions after the age and byte limits are applied. Zero means unlimited. This is a runtime override.",
+            "Keep at most this many sessions after the age and byte limits are applied. Zero means unlimited.",
           value: "sessions",
+        },
+        {
+          title: `Storage directory: ${settings.directory === "" ? "default" : settings.directory}`,
+          description:
+            "Where the per-session store lives. The value is saved now and applies on the next server start; the current store keeps being used until then.",
+          value: "directory",
+        },
+        {
+          title: "Reset to defaults",
+          description:
+            "Restore logging, HTTP capture, the disk budget, retention and the storage directory to their built-in defaults. Does not delete data.",
+          value: "reset",
         },
       ],
     })
     if (choice === undefined) return
 
     if (choice === "enabled") {
-      await applySettings({ enabled: !current.settings.enabled.value })
+      await applySettings({ ...settings, enabled: !settings.enabled })
       return
     }
     if (choice === "sessionScope") {
@@ -520,23 +524,36 @@ export function LogView(props: {
       return
     }
     if (choice === "http") {
-      await applySettings({ http: !current.settings.http.value })
+      await applySettings({ ...settings, http: !settings.http })
       return
     }
     if (choice === "reset") {
       try {
         await api().resetSettings()
-        toast("settings reset to the configuration file", "success")
+        toast("settings reset to defaults", "success")
         await refreshStatus()
       } catch (cause) {
         toast(errorMessage(cause), "warning")
       }
       return
     }
+    if (choice === "directory") {
+      const value = await props.ctx.ui.dialog.prompt({
+        title: "Storage directory",
+        description:
+          "Absolute path, ~ path, or a path relative to the project. Leave empty for the platform default. Applies on the next server start.",
+        value: settings.directory,
+      })
+      if (value !== undefined) {
+        await applySettings({ ...settings, directory: value.trim() })
+        toast("storage directory saved; restart the server to apply", "info")
+      }
+      return
+    }
     if (choice === "age") {
       const value = await props.ctx.ui.dialog.select<number>({
         title: "Retention age",
-        current: current.settings.retentionMaxAgeDays?.value ?? 0,
+        current: settings.retentionMaxAgeDays,
         options: [
           { title: "Unlimited", description: "Never delete a session by age.", value: 0 },
           { title: "7 days", description: "Remove sessions inactive for more than a week.", value: 7 },
@@ -545,13 +562,13 @@ export function LogView(props: {
           { title: "1 year", description: "Keep a year of history.", value: 365 },
         ],
       })
-      if (value !== undefined) await applySettings({ retentionMaxAgeDays: value })
+      if (value !== undefined) await applySettings({ ...settings, retentionMaxAgeDays: value })
       return
     }
     if (choice === "sessions") {
       const value = await props.ctx.ui.dialog.select<number>({
         title: "Retention session count",
-        current: current.settings.retentionMaxSessions?.value ?? 0,
+        current: settings.retentionMaxSessions,
         options: [
           { title: "Unlimited", description: "Never delete by session count.", value: 0 },
           { title: "50 sessions", description: "Keep the 50 newest sessions.", value: 50 },
@@ -560,13 +577,13 @@ export function LogView(props: {
           { title: "1000 sessions", description: "Keep the 1000 newest sessions.", value: 1000 },
         ],
       })
-      if (value !== undefined) await applySettings({ retentionMaxSessions: value })
+      if (value !== undefined) await applySettings({ ...settings, retentionMaxSessions: value })
       return
     }
 
     const value = await props.ctx.ui.dialog.select<number | false>({
       title: "Retention disk budget",
-      current: current.settings.diskBudget.value === 0 ? false : current.settings.diskBudget.value,
+      current: settings.diskBudget === 0 ? false : settings.diskBudget,
       options: BUDGET_PRESETS.map((preset) => ({
         title: preset.value === false ? "No budget" : preset.title,
         description:
@@ -576,7 +593,7 @@ export function LogView(props: {
         value: preset.value,
       })),
     })
-    if (value !== undefined) await applySettings({ diskBudget: value })
+    if (value !== undefined) await applySettings({ ...settings, diskBudget: value === false ? 0 : value })
   }
 
   async function filterDialog(): Promise<void> {
@@ -626,9 +643,9 @@ export function LogView(props: {
         ? `show ${scope()} · type ${type()} · live ${live() ? "on" : "off"}`
         : `show ${scope()} · type ${type()} · live ${live() ? "on" : "off"}${
             filter() === "" ? "" : ` · search “${filter()}”`
-          } · logging ${scopeLabel(current?.sessionScope, settings.enabled.value, props.sessionID)} (${
-            settings.enabled.origin
-          }) · http ${settings.http.value ? "on" : "off"} · budget ${budgetLabel(settings.diskBudget.value)}`,
+          } · logging ${scopeLabel(current?.sessionScope, settings.enabled, props.sessionID)} · http ${
+            settings.http ? "on" : "off"
+          } · budget ${budgetLabel(settings.diskBudget)}`,
     ]
     return lines.map((line) => displayText(line, 800))
   })
@@ -652,7 +669,7 @@ export function LogView(props: {
 
   const emptyLines = createMemo(() => {
     const current = status()
-    if (current?.settings.enabled.value === false) {
+    if (current?.settings.enabled === false) {
       return "logging is off; enable it from the settings (c)"
     }
     const sessionScope = current?.sessionScope
@@ -781,6 +798,7 @@ export function LogView(props: {
     if (pollTimer !== undefined) clearTimeout(pollTimer)
     if (debounceTimer !== undefined) clearTimeout(debounceTimer)
     unsubscribe?.()
+    unsubscribeSettings?.()
   })
 
   const color = (tone: "base" | "muted" | "warning" | "accent"): RGBA => {

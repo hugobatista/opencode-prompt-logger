@@ -107,7 +107,7 @@ export default Plugin.define({
                   route.sessionID,
                 )
                 ctx.ui.toast.show({
-                  message: `logging: ${scopeLabel(result.sessionScope, result.effective.enabled, route.sessionID)}`,
+                  message: `logging: ${scopeLabel(result.sessionScope, result.settings.enabled, route.sessionID)}`,
                   variant: "success",
                 })
               } catch (cause) {

@@ -1,10 +1,4 @@
-import type { Options } from "./core"
-import {
-  mergeSettings,
-  parseOverrides,
-  type EffectiveSettings,
-  type SettingsOverrides,
-} from "./settings"
+import { sanitizeSettings, type Settings } from "./settings"
 import {
   emptySessionScope,
   parseSessionScope,
@@ -32,12 +26,12 @@ export type RuntimeStateOptions = {
 }
 
 export type RuntimeState = {
-  readonly effective: EffectiveSettings
-  readonly overrides: SettingsOverrides
+  readonly settings: Settings
   readonly scope: SessionScope
   refresh(force?: boolean): Promise<void>
-  applySettings(overrides: SettingsOverrides): void
+  applySettings(settings: Settings): void
   applyScope(scope: SessionScope): void
+  /** Back to the values this instance started with, not the built-in defaults. */
   reset(): void
 }
 
@@ -48,11 +42,10 @@ type Slot<T> = {
   reset(): void
 }
 
-type SlotOptions<T> = {
+type SlotOptions = {
   readonly ttlMs: number
   readonly now: () => number
   readonly onError?: (error: unknown) => void
-  readonly onChange?: (value: T) => void
 }
 
 /**
@@ -64,7 +57,7 @@ function createSlot<T>(
   initial: T,
   read: () => Promise<unknown>,
   parse: (raw: unknown) => T,
-  options: SlotOptions<T>,
+  options: SlotOptions,
 ): Slot<T> {
   let value = initial
   let readAt = Number.NEGATIVE_INFINITY
@@ -77,7 +70,6 @@ function createSlot<T>(
 
   const apply = (next: T): void => {
     value = next
-    options.onChange?.(next)
   }
 
   const refresh = async (force = false): Promise<void> => {
@@ -143,34 +135,24 @@ function createSlot<T>(
 }
 
 /**
- * The runtime state shared by every hook: the effective settings and the
- * session scope. Both are global (stored in the plugin's server-side storage),
- * but each location loads its own copy. The TTL is what lets a running
- * location observe a change made by another one without reading storage on
- * every request.
+ * The runtime state shared by every hook: the settings and the session scope.
+ * Both are global (stored in the plugin's server-side storage), but each
+ * location loads its own copy. The TTL is what lets a running location observe
+ * a change made by another one without reading storage on every request.
  */
 export function createRuntimeState(
-  options: Options,
+  initial: Settings,
   read: RuntimeReader,
   state: RuntimeStateOptions = {},
 ): RuntimeState {
   const ttlMs = state.ttlMs ?? RUNTIME_REFRESH_MS
   const now = state.now ?? Date.now
-  let effective = mergeSettings(options, {})
 
-  const settings = createSlot<SettingsOverrides>(
-    {},
-    read.settings,
-    (raw) => parseOverrides(raw) ?? {},
-    {
-      ttlMs,
-      now,
-      onError: (error) => state.onError?.("settings", error),
-      onChange: (next) => {
-        effective = mergeSettings(options, next)
-      },
-    },
-  )
+  const settings = createSlot<Settings>(initial, read.settings, sanitizeSettings, {
+    ttlMs,
+    now,
+    onError: (error) => state.onError?.("settings", error),
+  })
 
   const scope = createSlot<SessionScope>(
     emptySessionScope(),
@@ -184,10 +166,7 @@ export function createRuntimeState(
   )
 
   return {
-    get effective() {
-      return effective
-    },
-    get overrides() {
+    get settings() {
       return settings.value
     },
     get scope() {

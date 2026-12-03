@@ -2,7 +2,6 @@ import { statSync } from "node:fs"
 import { Plugin } from "@opencode/plugin"
 import {
   CONTEXT_KINDS,
-  type Options,
   type WriteError,
 } from "./core"
 import { EVENT_COALESCE_MS } from "./log/limits"
@@ -30,33 +29,38 @@ import {
   type ListResponse,
   type ReadRequest,
   type ReadResponse,
-  type ResetSettingsResponse,
   type SearchRequest,
   type SearchResponse,
+  type SettingsResponse,
   type StatusResponse,
   type TruncateRequest,
   type TruncateResponse,
   type UpdateSessionScopeRequest,
   type UpdateSessionScopeResponse,
-  type UpdateSettingsRequest,
-  type UpdateSettingsResponse,
 } from "./rpc"
 import {
   LEGACY_SETTINGS_KEY,
   SETTINGS_KEY,
-  overridesForStorage,
-  parseOverrides,
-  settingsView,
+  defaultSettings,
+  hasSettingsShape,
+  isValidSettings,
+  sanitizeSettings,
+  settingsFromOptions,
+  type Settings,
 } from "./settings"
 import {
   SESSION_SCOPE_KEY,
   changeSessionScope,
+  emptySessionScope,
   sessionAllowed,
 } from "./session-scope"
 import { createRuntimeState } from "./runtime-state"
 
 type Registration = { dispose: () => Promise<void> }
-type EventSink = { emit: (name: "changed", data: ChangedEvent) => Promise<void> }
+type EventSink = {
+  emit(name: "changed", data: ChangedEvent): Promise<void>
+  emit(name: "settingsChanged", data: SettingsResponse): Promise<void>
+}
 type ErrorContext = {
   error: (type: "io" | "not_found" | "bad_request" | "forbidden", message: string, data: {}) => unknown
 }
@@ -66,43 +70,6 @@ function rpcFailure(context: ErrorContext, error: unknown): never {
     return context.error(error.code, error.message, {}) as never
   }
   return context.error("io", "the prompt store is unavailable", {}) as never
-}
-
-function originOf(options: Options): "config" | "default" {
-  return options.directory !== undefined && options.directory !== "" ? "config" : "default"
-}
-
-/**
- * The RPC schema already rejects these, but the handler validates again: a
- * stored value can be dropped silently, while a user action must fail loudly.
- */
-function validSettingsInput(input: UpdateSettingsRequest): boolean {
-  if (input.enabled !== undefined && typeof input.enabled !== "boolean") return false
-  if (input.http !== undefined && typeof input.http !== "boolean") return false
-  for (const value of [input.diskBudget, input.rotateBytes]) {
-    if (value !== undefined) {
-      if (value !== false && (typeof value !== "number" || !Number.isFinite(value) || value < 0)) {
-        return false
-      }
-    }
-  }
-  if (
-    input.retentionMaxAgeDays !== undefined &&
-    (typeof input.retentionMaxAgeDays !== "number" ||
-      !Number.isFinite(input.retentionMaxAgeDays) ||
-      input.retentionMaxAgeDays < 0)
-  ) {
-    return false
-  }
-  if (
-    input.retentionMaxSessions !== undefined &&
-    (typeof input.retentionMaxSessions !== "number" ||
-      !Number.isFinite(input.retentionMaxSessions) ||
-      input.retentionMaxSessions < 0)
-  ) {
-    return false
-  }
-  return true
 }
 
 /**
@@ -138,21 +105,59 @@ function validSessionScopeInput(input: UpdateSessionScopeRequest): boolean {
 export default Plugin.define({
   id: "prompt-logger",
   async setup(ctx) {
-    const options = (ctx.options ?? {}) as Options
+    const options = (ctx.options ?? {}) as Record<string, unknown>
     if ("file" in options) {
       console.warn("prompt-logger: the 'file' option is no longer supported; set 'directory' instead")
     }
-    const configured = options.directory !== undefined && options.directory !== ""
-    const root = resolveLogDirectory(configured ? options.directory : undefined, ctx.location?.directory)
     const maintenance = options.maintenance !== false
 
+    // The server storage is the single source of truth. The first run migrates
+    // the old `opencode.json(c)` options and the legacy partial overrides into a
+    // complete object; after that the configuration is never consulted for
+    // settings again.
+    let initialSettings: Settings
+    try {
+      const stored = await ctx.storage.get(SETTINGS_KEY)
+      if (stored !== undefined && hasSettingsShape(stored)) {
+        initialSettings = sanitizeSettings(stored)
+        // A complete object supersedes the old partial key.
+        try {
+          await ctx.storage.remove(LEGACY_SETTINGS_KEY)
+        } catch {
+          // The old key is harmless; the complete object already wins.
+        }
+      } else {
+        const legacyV1 = await ctx.storage.get(LEGACY_SETTINGS_KEY)
+        // Older builds wrote partial overrides under `settings` too; the full
+        // object is only valid after this migration.
+        initialSettings = settingsFromOptions(options, stored !== undefined ? stored : legacyV1)
+        try {
+          await ctx.storage.set(SETTINGS_KEY, initialSettings)
+          if (legacyV1 !== undefined) await ctx.storage.remove(LEGACY_SETTINGS_KEY)
+        } catch (error) {
+          console.error(`prompt-logger: could not persist the initial settings: ${String(error)}`)
+        }
+      }
+    } catch (error) {
+      // Keep the configured values even when storage is unavailable.
+      console.error(`prompt-logger: could not read settings: ${String(error)}`)
+      initialSettings = settingsFromOptions(options)
+    }
+
+    const root = resolveLogDirectory(
+      initialSettings.directory === "" ? undefined : initialSettings.directory,
+      ctx.location?.directory,
+    )
+
     const runtime = createRuntimeState(
-      options,
+      initialSettings,
       {
         settings: async () => {
-          let stored = await ctx.storage.get(SETTINGS_KEY)
-          if (stored === undefined) stored = await ctx.storage.get(LEGACY_SETTINGS_KEY)
-          return stored
+          const stored = await ctx.storage.get(SETTINGS_KEY)
+          if (stored !== undefined) return stored
+          // If the first-run write failed, keep the values seeded from the
+          // configuration instead of falling back to the built-in defaults.
+          return initialSettings
         },
         scope: () => ctx.storage.get(SESSION_SCOPE_KEY),
       },
@@ -189,6 +194,18 @@ export default Plugin.define({
       ;(notifyTimer as { unref?: () => void }).unref?.()
     }
 
+    const emitSettings = async (): Promise<void> => {
+      if (events === null) return
+      try {
+        await events.emit("settingsChanged", {
+          settings: runtime.settings,
+          sessionScope: runtime.scope,
+        })
+      } catch {
+        // The event stream is best-effort; clients also read the settings.
+      }
+    }
+
     const reportError = (error: unknown): void => {
       lastWriteError = {
         at: new Date().toISOString(),
@@ -211,7 +228,7 @@ export default Plugin.define({
       registrations.push(
         await ctx.session.hook(kind, async (event) => {
           await runtime.refresh()
-          if (!runtime.effective.enabled) return
+          if (!runtime.settings.enabled) return
           if (!sessionAllowed(runtime.scope, event.sessionID)) return
           writer.writeAssembled(kind, event)
         }),
@@ -220,33 +237,17 @@ export default Plugin.define({
     registrations.push(
       await ctx.session.hook("http.request", async (event) => {
         await runtime.refresh()
-        if (!runtime.effective.enabled || !runtime.effective.http) return
+        if (!runtime.settings.enabled || !runtime.settings.http) return
         if (!sessionAllowed(runtime.scope, event.sessionID)) return
         await writer.writeHttp(event)
       }),
     )
 
-    const retentionPolicy = () => {
-      const base = resolveRetention(options, runtime.effective.diskBudget)
-      const total =
-        runtime.overrides.diskBudget === undefined
-          ? base.maxTotalBytes
-          : runtime.effective.diskBudget > 0
-            ? runtime.effective.diskBudget
-            : Number.POSITIVE_INFINITY
-      return {
-        maxTotalBytes: total,
-        maxAgeDays: runtime.effective.retentionMaxAgeDays,
-        maxSessions:
-          runtime.effective.retentionMaxSessions === 0
-            ? Number.POSITIVE_INFINITY
-            : runtime.effective.retentionMaxSessions,
-      }
-    }
+    const retentionPolicy = () => resolveRetention(runtime.settings)
 
     const prune = async (): Promise<void> => {
       await runtime.refresh()
-      if (!runtime.effective.enabled) return
+      if (!runtime.settings.enabled) return
       try {
         v2Prune(root, retentionPolicy(), writer.active)
       } catch (error) {
@@ -262,7 +263,7 @@ export default Plugin.define({
       .register(PromptLogger, {
         status: async (): Promise<StatusResponse> => {
           await runtime.refresh(true)
-          const settings = settingsView(options, runtime.overrides)
+          const settings = runtime.settings
           const info = v2Status(root)
           const policy = retentionPolicy()
           const state = inspectPath(root)
@@ -287,13 +288,8 @@ export default Plugin.define({
               warnings: info.warnings,
             },
             settings: {
-              enabled: settings.enabled,
-              http: settings.http,
-              diskBudget: settings.diskBudget,
-              directory: { value: root, origin: originOf(options) },
+              ...settings,
               maintenance,
-              retentionMaxAgeDays: settings.retentionMaxAgeDays,
-              retentionMaxSessions: settings.retentionMaxSessions,
               retention: {
                 maxTotalBytes: Number.isFinite(policy.maxTotalBytes) ? policy.maxTotalBytes : null,
                 maxAgeDays: policy.maxAgeDays,
@@ -361,39 +357,47 @@ export default Plugin.define({
           }
         },
 
-        updateSettings: async (input, context): Promise<UpdateSettingsResponse> => {
-          const request = input as UpdateSettingsRequest
-          if (!validSettingsInput(request)) return context.error("bad_request", "invalid settings", {}) as never
-          // Another location may have changed the storage since this one read
-          // it; merge against the current values instead of its stale copy.
+        getSettings: async (): Promise<SettingsResponse> => {
           await runtime.refresh(true)
-          const next = parseOverrides({ ...runtime.overrides, ...request })
-          if (next === null) return context.error("bad_request", "invalid settings", {}) as never
+          return { settings: runtime.settings, sessionScope: runtime.scope }
+        },
+
+        setSettings: async (input, context): Promise<SettingsResponse> => {
+          const request = (input as { settings?: unknown }).settings
+          if (!isValidSettings(request)) return context.error("bad_request", "invalid settings", {}) as never
+          const next = sanitizeSettings(request)
+          // Another location may have changed the master switch since this
+          // location last read it; use the current value for the prune decision.
+          await runtime.refresh(true)
           try {
-            await ctx.storage.set(SETTINGS_KEY, overridesForStorage(next))
+            await ctx.storage.set(SETTINGS_KEY, next)
           } catch (error) {
             console.error(`prompt-logger: could not persist settings: ${String(error)}`)
             return context.error("io", "could not persist settings", {}) as never
           }
-          const wasEnabled = runtime.effective.enabled
+          const wasEnabled = runtime.settings.enabled
           runtime.applySettings(next)
-          if (!wasEnabled && runtime.effective.enabled) void prune()
-          return { overrides: runtime.overrides, effective: runtime.effective }
+          if (!wasEnabled && next.enabled) void prune()
+          await emitSettings()
+          return { settings: runtime.settings, sessionScope: runtime.scope }
         },
 
-        resetSettings: async (_input, context): Promise<ResetSettingsResponse> => {
+        resetSettings: async (_input, context): Promise<SettingsResponse> => {
+          const next = defaultSettings()
           try {
-            await ctx.storage.remove(SETTINGS_KEY)
+            await ctx.storage.set(SETTINGS_KEY, next)
             await ctx.storage.remove(LEGACY_SETTINGS_KEY)
             await ctx.storage.remove(SESSION_SCOPE_KEY)
           } catch (error) {
             console.error(`prompt-logger: could not reset settings: ${String(error)}`)
             return context.error("io", "could not reset settings", {}) as never
           }
-          const wasEnabled = runtime.effective.enabled
-          runtime.reset()
-          if (!wasEnabled && runtime.effective.enabled) void prune()
-          return { overrides: runtime.overrides, effective: runtime.effective }
+          const wasEnabled = runtime.settings.enabled
+          runtime.applySettings(next)
+          runtime.applyScope(emptySessionScope())
+          if (!wasEnabled && next.enabled) void prune()
+          await emitSettings()
+          return { settings: runtime.settings, sessionScope: runtime.scope }
         },
 
         updateSessionScope: async (input, context): Promise<UpdateSessionScopeResponse> => {
@@ -416,19 +420,20 @@ export default Plugin.define({
           }
           runtime.applyScope(next)
 
-          const wasEnabled = runtime.effective.enabled
-          if (request.action === "only" && !runtime.effective.enabled) {
-            const nextOverrides = { ...runtime.overrides, enabled: true }
+          const wasEnabled = runtime.settings.enabled
+          if (request.action === "only" && !runtime.settings.enabled) {
+            const nextSettings = { ...runtime.settings, enabled: true }
             try {
-              await ctx.storage.set(SETTINGS_KEY, overridesForStorage(nextOverrides))
+              await ctx.storage.set(SETTINGS_KEY, nextSettings)
             } catch (error) {
               console.error(`prompt-logger: could not persist settings: ${String(error)}`)
               return context.error("io", "could not persist settings", {}) as never
             }
-            runtime.applySettings(nextOverrides)
+            runtime.applySettings(nextSettings)
           }
-          if (!wasEnabled && runtime.effective.enabled) void prune()
-          return { sessionScope: runtime.scope, effective: runtime.effective }
+          if (!wasEnabled && runtime.settings.enabled) void prune()
+          await emitSettings()
+          return { sessionScope: runtime.scope, settings: runtime.settings }
         },
       })
       .catch((error: unknown) => {

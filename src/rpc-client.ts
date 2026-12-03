@@ -7,16 +7,17 @@ import {
   type ListResponse,
   type ReadRequest,
   type ReadResponse,
-  type ResetSettingsResponse,
   type SearchRequest,
   type SearchResponse,
+  type SetSettingsRequest,
+  type SettingsChangedEvent,
+  type SettingsResponse,
   type StatusResponse,
   type TruncateResponse,
   type UpdateSessionScopeRequest,
   type UpdateSessionScopeResponse,
-  type UpdateSettingsRequest,
-  type UpdateSettingsResponse,
 } from "./rpc"
+import { pickSettings, settingsFromEnvelope, type Settings } from "./settings"
 import {
   MAX_SEARCH_RESULTS,
   boundedString,
@@ -28,6 +29,15 @@ import {
 } from "./log/limits"
 
 export type RpcLocation = { readonly directory?: string }
+
+/** Defensive decode of a settings response or event payload. */
+function asSettingsResponse(value: unknown): SettingsResponse {
+  const response = value as SettingsResponse
+  return {
+    settings: settingsFromEnvelope(value),
+    sessionScope: response.sessionScope,
+  }
+}
 
 /**
  * Typed client for the prompt-logger RPC, shared by the TUI and the desktop
@@ -70,12 +80,17 @@ export function promptLogApi(client: OpenCodeClient, location?: RpcLocation) {
       ) as Promise<TruncateResponse>
     },
 
-    updateSettings(input: UpdateSettingsRequest): Promise<UpdateSettingsResponse> {
-      return rpc.updateSettings(input, options()) as Promise<UpdateSettingsResponse>
+    getSettings(): Promise<SettingsResponse> {
+      return rpc.getSettings({}, options()).then(asSettingsResponse) as Promise<SettingsResponse>
     },
 
-    resetSettings(): Promise<ResetSettingsResponse> {
-      return rpc.resetSettings({}, options()) as Promise<ResetSettingsResponse>
+    setSettings(settings: Settings): Promise<SettingsResponse> {
+      const input: SetSettingsRequest = { settings: pickSettings(settings) }
+      return rpc.setSettings(input, options()).then(asSettingsResponse) as Promise<SettingsResponse>
+    },
+
+    resetSettings(): Promise<SettingsResponse> {
+      return rpc.resetSettings({}, options()).then(asSettingsResponse) as Promise<SettingsResponse>
     },
 
     updateSessionScope(input: UpdateSessionScopeRequest): Promise<UpdateSessionScopeResponse> {
@@ -91,9 +106,19 @@ export function promptLogApi(client: OpenCodeClient, location?: RpcLocation) {
     },
 
     onChanged(handler: (event: ChangedEvent) => void, signal?: AbortSignal): () => void {
+      if (typeof rpc.events?.on !== "function") return () => {}
       return rpc.events.on(
         "changed",
         (event) => handler(event.data as ChangedEvent),
+        signal === undefined ? undefined : { signal },
+      )
+    },
+
+    onSettingsChanged(handler: (event: SettingsChangedEvent) => void, signal?: AbortSignal): () => void {
+      if (typeof rpc.events?.on !== "function") return () => {}
+      return rpc.events.on(
+        "settingsChanged",
+        (event) => handler(asSettingsResponse(event.data)),
         signal === undefined ? undefined : { signal },
       )
     },

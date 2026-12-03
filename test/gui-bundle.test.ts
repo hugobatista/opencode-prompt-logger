@@ -148,7 +148,7 @@ if (existsSync(bundlePath)) {
       expect(typeof settings?.render).toBe("function")
 
       const status = {
-        version: 4,
+        version: 6,
         store: {
           path: "/tmp/opencode/prompt-logger",
           exists: true,
@@ -161,15 +161,16 @@ if (existsSync(bundlePath)) {
           warnings: [],
         },
         settings: {
-          enabled: { value: true, origin: "config" },
-          http: { value: true, origin: "config" },
-          diskBudget: { value: 268435456, origin: "config" },
-          directory: { value: "/tmp/opencode/prompt-logger", origin: "config" },
+          enabled: true,
+          http: true,
+          diskBudget: 268435456,
+          directory: "/tmp/opencode/prompt-logger",
           maintenance: true,
-          retentionMaxAgeDays: { value: 30, origin: "config" },
-          retentionMaxSessions: { value: 200, origin: "config" },
+          retentionMaxAgeDays: 30,
+          retentionMaxSessions: 200,
           retention: { maxTotalBytes: 268435456, maxAgeDays: 30, maxSessions: 200 },
         },
+        sessionScope: { mode: "all", sessions: [], max: 50 },
         cache: {
           requests: 3,
           requestBytes: 1,
@@ -179,22 +180,44 @@ if (existsSync(bundlePath)) {
         lastWriteAt: null,
         lastWriteError: null,
       }
+      const calls: unknown[] = []
+      const rpc = {
+        status: async () => status,
+        setSettings: async (input: unknown) => {
+          calls.push(input)
+          return {
+            settings: (input as { settings: unknown }).settings,
+            sessionScope: status.sessionScope,
+          }
+        },
+        resetSettings: async () => ({ settings: status.settings, sessionScope: status.sessionScope }),
+        events: { on: () => () => {} },
+      }
       const ui = {
         SettingsLayout: (props: Record<string, unknown>) => element("main", props),
         SettingsSection: (props: Record<string, unknown>) => element("section", props),
         SettingsRow: (props: Record<string, unknown>) => element("div", props),
         Button: (props: Record<string, unknown>) => element("button", props),
-        Switch: (props: Record<string, unknown>) => element("input", props),
+        Switch: (props: Record<string, unknown>) => {
+          const input = element("input", props) as HTMLInputElement
+          input.checked = props.checked === true
+          if (typeof props.onChange === "function") {
+            input.addEventListener("change", () => {
+              ;(props.onChange as (checked: boolean) => void)(input.checked)
+            })
+          }
+          return input
+        },
         Select: (props: Record<string, unknown>) => {
           if (!Array.isArray(props.options)) throw new TypeError("Select.options is not an array")
           return element("select", props)
         },
       }
       const ctx = {
-        client: { rpc: () => ({ status: async () => status }) },
+        client: { rpc: () => rpc },
         ui,
         toast: { show: () => {} },
-        dialogs: { confirm: async () => false },
+        dialogs: { confirm: async () => false, prompt: async () => undefined },
         system: { copy: async () => {} },
         desktop: undefined,
       }
@@ -215,8 +238,26 @@ if (existsSync(bundlePath)) {
       const text = container.textContent ?? ""
       expect(text).toContain("Log model requests")
       expect(text).toContain("Request cache")
-      expect(text).toContain("Reset runtime settings")
+      expect(text).toContain("Reset settings")
       expect(text).toContain("Delete actions")
+
+      const toggle = container.querySelector("input") as HTMLInputElement | null
+      expect(toggle).not.toBeNull()
+      toggle!.checked = false
+      toggle!.dispatchEvent(new Event("change"))
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      expect(calls).toEqual([
+        {
+          settings: {
+            enabled: false,
+            http: true,
+            diskBudget: 268435456,
+            retentionMaxAgeDays: 30,
+            retentionMaxSessions: 200,
+            directory: "/tmp/opencode/prompt-logger",
+          },
+        },
+      ])
     })
   })
 }

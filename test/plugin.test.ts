@@ -4,9 +4,14 @@ import { gzipSync } from "node:zlib"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import plugin from "../src/index"
-import type { Options } from "../src/core"
+import { DEFAULT_SETTINGS, type Settings } from "../src/settings"
 import { MAX_FULL_RECORD_BYTES } from "../src/log/limits"
-import { CONTRACT_VERSION, type ListResponse, type StatusResponse } from "../src/rpc"
+import {
+  CONTRACT_VERSION,
+  type ListResponse,
+  type SettingsResponse,
+  type StatusResponse,
+} from "../src/rpc"
 import { invalidateV2, v2SessionDir } from "../src/log/v2"
 
 type Event = Record<string, unknown>
@@ -29,7 +34,7 @@ function readRecords(file: string): Array<Record<string, unknown>> {
 
 /** Minimal plugin context: records hooks, storage and RPC handlers. */
 async function createHarness(
-  options: Options,
+  options: Record<string, unknown>,
   initialStorage?: Record<string, unknown>,
   sharedStorage?: Map<string, unknown>,
 ) {
@@ -100,6 +105,15 @@ async function waitList(harness: Awaited<ReturnType<typeof createHarness>>, inpu
   return (await harness.call("list", input)) as ListResponse
 }
 
+type Harness = Awaited<ReturnType<typeof createHarness>>
+
+async function setSettings(harness: Harness, patch: Partial<Settings>): Promise<SettingsResponse> {
+  const current = (await harness.call("getSettings")) as SettingsResponse
+  return (await harness.call("setSettings", {
+    settings: { ...current.settings, ...patch },
+  })) as SettingsResponse
+}
+
 function contextEvent(sessionID: string): Event {
   return {
     sessionID,
@@ -154,11 +168,12 @@ describe("prompt-logger plugin", () => {
     expect(existsSync(join(store, "sessions"))).toBe(false)
 
     const status = (await harness.call("status")) as StatusResponse
-    expect(status.settings.enabled).toEqual({ value: false, origin: "config" })
+    expect(status.settings.enabled).toBe(false)
     expect(status.store.exists).toBe(false)
     expect(status.store.directory).toBe(false)
     expect(status.store.path).toBe(store)
-    expect(status.settings.directory.value).toBe(store)
+    expect(status.settings.directory).toBe(store)
+    expect(harness.storage.get("settings")).toMatchObject({ enabled: false, directory: store })
     await harness.cleanup()
   })
 
@@ -255,21 +270,21 @@ describe("prompt-logger plugin", () => {
     await harness.cleanup()
   })
 
-  test("turns logging on at runtime through a stored override", async () => {
+  test("turns logging on at runtime through the stored settings", async () => {
     const store = storeOf("enable")
     const harness = await createHarness({ directory: store, enabled: false })
 
     await harness.run("context", contextEvent("ses_1"))
     expect(existsSync(join(store, "sessions"))).toBe(false)
 
-    await harness.call("updateSettings", { enabled: true })
-    expect(harness.storage.get("settings")).toEqual({ enabled: true })
+    await setSettings(harness, { enabled: true })
+    expect(harness.storage.get("settings")).toMatchObject({ enabled: true, directory: store })
 
     await harness.run("context", contextEvent("ses_2"))
     expect((await waitList(harness, { sessionID: "ses_2" })).entries).toHaveLength(1)
 
     const status = (await harness.call("status")) as StatusResponse
-    expect(status.settings.enabled).toEqual({ value: true, origin: "override" })
+    expect(status.settings.enabled).toBe(true)
     await harness.cleanup()
   })
 
@@ -287,27 +302,86 @@ describe("prompt-logger plugin", () => {
     await harness.run("http.request", event)
     expect(existsSync(join(store, "sessions"))).toBe(false)
 
-    await harness.call("updateSettings", { http: true })
+    await setSettings(harness, { http: true })
     await harness.run("http.request", event)
     expect((await waitList(harness, { sessionID: "ses_1" })).entries).toHaveLength(1)
     await harness.cleanup()
   })
 
-  test("resets overrides back to the configuration", async () => {
+  test("resets every setting to the built-in defaults", async () => {
     const store = storeOf("reset")
-    const harness = await createHarness({ directory: store, enabled: false }, { "settings.v1": { enabled: true } })
+    const harness = await createHarness({ directory: store, enabled: false })
 
+    await harness.run("context", contextEvent("ses_1"))
+    expect((await waitList(harness)).entries).toHaveLength(0)
+
+    await setSettings(harness, { enabled: true, http: true, diskBudget: 1024, retentionMaxAgeDays: 7 })
     await harness.run("context", contextEvent("ses_1"))
     expect((await waitList(harness)).entries).toHaveLength(1)
 
     await harness.call("resetSettings")
-    expect(harness.storage.has("settings")).toBe(false)
+    expect(harness.storage.get("settings")).toEqual(DEFAULT_SETTINGS)
     expect(harness.storage.has("settings.v1")).toBe(false)
-    await harness.run("context", contextEvent("ses_2"))
-    expect((await waitList(harness)).entries).toHaveLength(1)
+    expect(harness.storage.has("sessionScope")).toBe(false)
 
     const status = (await harness.call("status")) as StatusResponse
-    expect(status.settings.enabled).toEqual({ value: false, origin: "config" })
+    expect(status.settings.enabled).toBe(true)
+    expect(status.settings.http).toBe(false)
+    expect(status.settings.diskBudget).toBe(DEFAULT_SETTINGS.diskBudget)
+    expect(status.settings.directory).toBe("")
+    expect(status.store.path).toBe(store)
+    await harness.cleanup()
+  })
+
+  test("seeds storage from the configuration on the first run", async () => {
+    const store = storeOf("seed")
+    const harness = await createHarness({
+      directory: store,
+      enabled: false,
+      http: true,
+      diskBudget: 1024,
+      retention: { maxAgeDays: 7, maxSessions: 50 },
+    })
+    expect(harness.storage.get("settings")).toEqual({
+      ...DEFAULT_SETTINGS,
+      enabled: false,
+      http: true,
+      diskBudget: 1024,
+      retentionMaxAgeDays: 7,
+      retentionMaxSessions: 50,
+      directory: store,
+    })
+    await harness.cleanup()
+  })
+
+  test("migrates the legacy v1 overrides once", async () => {
+    const store = storeOf("legacy")
+    const harness = await createHarness(
+      { directory: store, enabled: false },
+      { "settings.v1": { enabled: true, http: true } },
+    )
+    expect(harness.storage.get("settings")).toMatchObject({
+      enabled: true,
+      http: true,
+      directory: store,
+    })
+    expect(harness.storage.has("settings.v1")).toBe(false)
+    await harness.cleanup()
+  })
+
+  test("migrates a partial settings key written by an older build", async () => {
+    const store = storeOf("legacy-partial")
+    const harness = await createHarness(
+      { directory: store, enabled: false, http: false, diskBudget: 1024 },
+      { settings: { enabled: true, http: true, diskBudget: false } },
+    )
+    expect(harness.storage.get("settings")).toEqual({
+      ...DEFAULT_SETTINGS,
+      enabled: true,
+      http: true,
+      diskBudget: 0,
+      directory: store,
+    })
     await harness.cleanup()
   })
 
@@ -355,31 +429,65 @@ describe("prompt-logger plugin", () => {
     await harness.cleanup()
   })
 
-  test("persists retention overrides through the rpc", async () => {
+  test("persists retention settings through the rpc", async () => {
     const store = storeOf("retention")
     const harness = await createHarness({ directory: store })
 
-    const updated = (await harness.call("updateSettings", {
+    const updated = await setSettings(harness, {
       diskBudget: 1024,
       retentionMaxAgeDays: 7,
       retentionMaxSessions: 50,
-    })) as { effective: { diskBudget: number; retentionMaxAgeDays: number; retentionMaxSessions: number } }
-    expect(updated.effective.diskBudget).toBe(1024)
-    expect(updated.effective.retentionMaxAgeDays).toBe(7)
-    expect(updated.effective.retentionMaxSessions).toBe(50)
+    })
+    expect(updated.settings.diskBudget).toBe(1024)
+    expect(updated.settings.retentionMaxAgeDays).toBe(7)
+    expect(updated.settings.retentionMaxSessions).toBe(50)
 
     const status = (await harness.call("status")) as StatusResponse
-    expect(status.settings.diskBudget).toEqual({ value: 1024, origin: "override" })
-    expect(status.settings.retentionMaxAgeDays).toEqual({ value: 7, origin: "override" })
-    expect(status.settings.retentionMaxSessions).toEqual({ value: 50, origin: "override" })
+    expect(status.settings.diskBudget).toBe(1024)
+    expect(status.settings.retentionMaxAgeDays).toBe(7)
+    expect(status.settings.retentionMaxSessions).toBe(50)
     expect(status.settings.retention).toMatchObject({ maxAgeDays: 7, maxSessions: 50 })
 
     await harness.call("resetSettings")
     const reset = (await harness.call("status")) as StatusResponse
-    expect(reset.settings.diskBudget).toEqual({ value: 256 * 1024 * 1024, origin: "config" })
-    expect(reset.settings.retentionMaxAgeDays).toEqual({ value: 30, origin: "config" })
-    expect(reset.settings.retentionMaxSessions).toEqual({ value: 200, origin: "config" })
+    expect(reset.settings.diskBudget).toBe(DEFAULT_SETTINGS.diskBudget)
+    expect(reset.settings.retentionMaxAgeDays).toBe(DEFAULT_SETTINGS.retentionMaxAgeDays)
+    expect(reset.settings.retentionMaxSessions).toBe(DEFAULT_SETTINGS.retentionMaxSessions)
     await harness.cleanup()
+  })
+
+  test("emits settingsChanged with the full snapshot", async () => {
+    const store = storeOf("settings-event")
+    const harness = await createHarness({ directory: store })
+
+    await setSettings(harness, { http: true })
+
+    const event = harness.emitted.find((entry) => entry[0] === "settingsChanged")
+    expect(event).toBeDefined()
+    const data = event?.[1] as SettingsResponse
+    expect(data.settings.http).toBe(true)
+    expect(data.settings.enabled).toBe(true)
+    expect(data.sessionScope.mode).toBe("all")
+    await harness.cleanup()
+  })
+
+  test("stores a new directory but keeps the active root until restart", async () => {
+    const store = storeOf("directory")
+    const moved = join(ROOT, "directory-moved")
+    const storage = new Map<string, unknown>()
+    const first = await createHarness({ directory: store }, undefined, storage)
+
+    await setSettings(first, { directory: moved })
+    const status = (await first.call("status")) as StatusResponse
+    expect(status.settings.directory).toBe(moved)
+    expect(status.store.path).toBe(store)
+
+    const second = await createHarness({}, undefined, storage)
+    const restarted = (await second.call("status")) as StatusResponse
+    expect(restarted.store.path).toBe(moved)
+
+    await second.cleanup()
+    await first.cleanup()
   })
 
   test("reads the complete request with an explicit budget", async () => {
@@ -447,15 +555,18 @@ describe("prompt-logger plugin", () => {
     await harness.cleanup()
   })
 
-  test("rejects an invalid settings override without persisting it", async () => {
-    const store = storeOf("bad-override")
+  test("rejects an invalid settings object without persisting it", async () => {
+    const store = storeOf("bad-settings")
     const harness = await createHarness({ directory: store })
-    const result = (await harness.call("updateSettings", { diskBudget: -1 })) as { type?: string }
+    const before = harness.storage.get("settings")
+    const result = (await harness.call("setSettings", {
+      settings: { ...DEFAULT_SETTINGS, diskBudget: -1 },
+    })) as { type?: string }
     expect(result.type).toBe("bad_request")
-    expect(harness.storage.has("settings")).toBe(false)
+    expect(harness.storage.get("settings")).toEqual(before)
 
     const status = (await harness.call("status")) as StatusResponse
-    expect(status.settings.diskBudget.origin).toBe("config")
+    expect(status.settings.diskBudget).toBe(DEFAULT_SETTINGS.diskBudget)
     await harness.cleanup()
   })
 
@@ -481,9 +592,9 @@ describe("prompt-logger plugin", () => {
     const selected = (await harness.call("updateSessionScope", {
       action: "only",
       sessionID: "ses_1",
-    })) as { sessionScope: { mode: string; sessions: string[]; max: number }; effective: { enabled: boolean } }
+    })) as { sessionScope: { mode: string; sessions: string[]; max: number }; settings: { enabled: boolean } }
     expect(selected.sessionScope).toEqual({ mode: "only", sessions: ["ses_1"], max: 50 })
-    expect(selected.effective.enabled).toBe(true)
+    expect(selected.settings.enabled).toBe(true)
 
     await harness.run("context", contextEvent("ses_1"))
     await harness.run("context", contextEvent("ses_2"))
@@ -516,9 +627,9 @@ describe("prompt-logger plugin", () => {
     await harness.call("updateSessionScope", { action: "only", sessionID: "ses_1" })
 
     const status = (await harness.call("status")) as StatusResponse
-    expect(status.settings.enabled).toEqual({ value: true, origin: "override" })
+    expect(status.settings.enabled).toBe(true)
     expect(status.sessionScope).toEqual({ mode: "only", sessions: ["ses_1"], max: 50 })
-    expect(harness.storage.get("settings")).toEqual({ enabled: true })
+    expect(harness.storage.get("settings")).toMatchObject({ enabled: true, directory: store })
 
     await harness.run("context", contextEvent("ses_1"))
     await harness.run("context", contextEvent("ses_2"))
@@ -608,9 +719,9 @@ describe("prompt-logger plugin", () => {
     const first = await createHarness({ directory: store }, undefined, storage)
     const second = await createHarness({ directory: store }, undefined, storage)
 
-    await first.call("updateSettings", { enabled: false })
+    await setSettings(first, { enabled: false })
     const status = (await second.call("status")) as StatusResponse
-    expect(status.settings.enabled).toEqual({ value: false, origin: "override" })
+    expect(status.settings.enabled).toBe(false)
 
     await second.cleanup()
     await first.cleanup()
@@ -622,7 +733,7 @@ describe("prompt-logger plugin", () => {
     const first = await createHarness({ directory: store }, undefined, storage)
     const second = await createHarness({ directory: store }, undefined, storage)
 
-    await first.call("updateSettings", { enabled: false })
+    await setSettings(first, { enabled: false })
     const future = Date.now() + 1_100
     setSystemTime(new Date(future))
     try {
@@ -665,15 +776,15 @@ describe("prompt-logger plugin", () => {
     const first = await createHarness({ directory: store }, undefined, storage)
     const second = await createHarness({ directory: store }, undefined, storage)
 
-    await first.call("updateSettings", { enabled: false })
+    await setSettings(first, { enabled: false })
     // `second` still has the setup snapshot (`enabled: true`). Selecting a
     // session must refresh it before deciding whether to turn logging on.
     const selected = (await second.call("updateSessionScope", {
       action: "only",
       sessionID: "ses_1",
-    })) as { effective: { enabled: boolean } }
-    expect(selected.effective.enabled).toBe(true)
-    expect(storage.get("settings")).toEqual({ enabled: true })
+    })) as { settings: { enabled: boolean } }
+    expect(selected.settings.enabled).toBe(true)
+    expect(storage.get("settings")).toMatchObject({ enabled: true, directory: store })
 
     await second.run("context", contextEvent("ses_1"))
     await second.run("context", contextEvent("ses_2"))

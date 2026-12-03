@@ -42,7 +42,7 @@ to inspect the request that produced it.
   including tool-driven continuations), `compaction`, `generate`, and `title`,
   and writes one request line per call with the model, session, agent, tool
   names, system hash and ordered message hashes.
-- Registers `ctx.session.hook("http.request", …)` and, when the `http` option is
+- Registers `ctx.session.hook("http.request", …)` and, when HTTP capture is
   enabled, keeps the raw request body as the bytes that went on the wire. Bodies
   are one-shot streams, so the plugin reads a clone and leaves the original
   untouched. A gzip/brotli/deflate body is decompressed only when the viewer
@@ -59,8 +59,8 @@ to inspect the request that produced it.
   your OS by default — never a shared temp directory. Windows uses
   `%LOCALAPPDATA%\opencode\prompt-logger\`, macOS
   `~/Library/Application Support/opencode/prompt-logger/`, and Linux
-  `$XDG_STATE_HOME/opencode/prompt-logger/`. Override it with the `directory`
-  option.
+  `$XDG_STATE_HOME/opencode/prompt-logger/`. Set it in the `directory` option on
+  the first run, or in the settings page afterwards.
 - Bounds the store by retention: a total byte budget (256 MiB by default,
   from `diskBudget`), a maximum age (30 days) and a maximum session count (200).
   The oldest sessions are removed first, and a session still being written is
@@ -73,17 +73,17 @@ to inspect the request that produced it.
   only the new messages and appends them; it never parses or summarises a
   request. While a viewer is open, new writes schedule a coalesced change
   notification.
-- Is **enabled by default** after installation, and can be turned off with the
-  `enabled` option or from the viewer settings without uninstalling. Disabled
-  means **no writes**: hooks stay registered and return immediately, the RPC
-  stays available, and no directory or file is created.
+- Is **enabled by default** after installation, and can be turned off from the
+  viewer settings without uninstalling. Disabled means **no writes**: hooks stay
+  registered and return immediately, the RPC stays available, and no directory
+  or file is created.
 - Sanitizes every record before it is rendered: ANSI, OSC, control and bidi
   characters are stripped, and the viewer never interprets log content as
   markup.
 - Can **limit logging to selected sessions** from the viewer (`Shift+L` in the
   TUI, the switch in the desktop panel, or `/prompt-log-only`). The scope is
   runtime state stored on the server; the viewer still shows every session
-  already on disk, and **Reset to configuration** returns to every session.
+  already on disk, and **Reset** returns to every session.
 - Swallows write and retention failures: they are reported on stderr, shown as
   a warning in the viewer, and never break a model request.
 
@@ -123,7 +123,7 @@ session, the palette command does not.
 | `Shift+L`      | Log only this session (press again to pause it)              |
 | `x`            | Delete this session's log (confirmed)                        |
 | `X`            | Delete every session's log (confirmed)                       |
-| `c`            | Runtime settings, reset to the config, session scope         |
+| `c`            | Settings, reset to defaults, session scope                   |
 | `R`            | Refresh                                                      |
 | `?`            | Help                                                         |
 | `Esc`          | Back from a request, close the panel, or return Home         |
@@ -159,8 +159,8 @@ other sections are visible. When the 2 MB read budget cut the request,
 request** or **Reveal body**. The list and detail pane take keyboard focus:
 arrows scroll, PageUp/PageDown page, and Home/End jump to the ends. The settings
 page
-holds the effective configuration, runtime overrides, storage path and
-permissions warnings, cache status and maintenance actions.
+holds the stored settings, storage path and permissions warnings, cache status
+and maintenance actions. Settings are edited here, not in `opencode.json(c)`.
 
 The palette commands are available without a session as well: **Prompt log**
 falls back to the settings page on Home, and **Prompt logger settings** always
@@ -244,12 +244,13 @@ startup and then hourly.
   "retention": {
     "maxAgeDays": 14,
     "maxSessions": 100,
-    "maxTotalBytes": 536870912     // overrides diskBudget; false = no byte cap
+    "maxTotalBytes": 536870912     // legacy alias of diskBudget; false = no byte cap
   }
 }
 ```
 
-`diskBudget` is the total budget; `rotateBytes` remains a deprecated alias. A
+`diskBudget` is the total budget; `rotateBytes` and `retention.maxTotalBytes`
+remain deprecated aliases that are read during the first-run migration. A
 budget is approximate: the store can overshoot by one session, and a request is
 never cut in half.
 
@@ -297,13 +298,13 @@ Remove-Item "$env:LOCALAPPDATA\opencode\prompt-logger\sessions" -Recurse -ErrorA
 ### Keep it small
 
 - Turn logging off from the viewer settings (`c` in the TUI, **Prompt logger**
-  in Desktop) or set `"enabled": false` when the investigation is over.
-  Cheapest fix, and nothing else is written.
-- Leave HTTP bodies off (the default). Enable `"http": true` only while you
+  in Desktop). Cheapest fix, and nothing else is written.
+- Leave HTTP bodies off (the default). Enable **Log HTTP bodies** only while you
   need the exact provider bytes: they are usually the largest part of the
   store.
-- Lower `retention.maxTotalBytes`, `maxAgeDays` or `maxSessions`.
-- Point `directory` at a volume with room, not at a small or memory-backed one.
+- Lower the retention budget, age or session count in the same settings page.
+- Point the storage directory at a volume with room, not at a small or
+  memory-backed one. A directory change applies on the next server start.
 - The writer keeps hash sets for at most 32 sessions and the reader caches at
   most 8 message maps, so memory does not grow with the whole store.
 
@@ -364,19 +365,22 @@ Or add the package to `opencode.json(c)` (project or
 }
 ```
 
-With no options the plugin is **enabled**, writes the per-session store to the
-per-user state directory of your OS (see the default paths in
-[Configuration](#configuration)), records assembled requests, leaves HTTP bodies
-off, and keeps at most 256 MiB of sessions. The same package provides the TUI
-panel and the Desktop GUI; the TUI part loads automatically beside the server
-plugin, and Desktop reads its GUI from the background server that loads
-`opencode.json(c)`.
+On the first run the plugin seeds its settings from any `opencode.json(c)`
+options, then stores them in the plugin's server-side storage. After that, the
+TUI settings dialog and the Desktop settings page are the source of truth; the
+configuration file is only read once, to migrate an existing setup. The defaults
+are **enabled**, the per-user state directory of your OS (see the default paths
+below), assembled requests on, HTTP bodies off, and at most 256 MiB of sessions.
 
-> This is a **server** plugin. Configure it in `opencode.json(c)`. If the TUI
+> This is a **server** plugin. Register it in `opencode.json(c)`. If the TUI
 > connects to a remote server, add `opencode-prompt-logger` to `cli.json` too so
 > the terminal has the TUI part locally.
 
 ## Configuration
+
+The `options` below are **initial values**. They are copied into the plugin
+storage on the first run and are not consulted again; edit the settings in the
+app afterwards.
 
 ```jsonc
 {
@@ -399,12 +403,12 @@ plugin, and Desktop reads its GUI from the background server that loads
 
 | Option        | Type                  | Default               | Description                                                                                                                                     |
 | ------------- | --------------------- | --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| `enabled`     | boolean               | `true`                | `false` means no writes and no store directory. The viewer RPC stays active, so an existing store can still be inspected and logging turned back on. |
-| `directory`   | string                | OS state directory    | Store root. One directory per session, with deduplicated messages and body blobs. A relative path is resolved against the project directory.     |
-| `http`        | boolean               | `false`               | Opt in to the raw provider body. `true` stores the exact bytes and links them to the assembled request; `false` records assembled requests only.  |
-| `diskBudget`  | number or false       | `268435456` (256 MiB) | Total retention budget unless `retention.maxTotalBytes` overrides it. `false` disables the byte budget. `rotateBytes` is a deprecated alias.     |
-| `retention`   | object                | see below             | `maxTotalBytes` (number or `false`), `maxAgeDays` (30), `maxSessions` (200); see [Disk usage](#disk-usage).                                      |
-| `maintenance` | boolean               | `true`                | Allow the viewer to delete sessions. `false` makes those actions read-only; `enabled` and `http` can still be changed.                            |
+| `enabled`     | boolean               | `true`                | Initial value. `false` means no writes and no store directory. The viewer RPC stays active, so an existing store can still be inspected and logging turned back on in the app. |
+| `directory`   | string                | OS state directory    | Initial store root. One directory per session, with deduplicated messages and body blobs. A relative path is resolved against the project directory. A later change in the app applies on the next server start. |
+| `http`        | boolean               | `false`               | Initial value. Opt in to the raw provider body. `true` stores the exact bytes and links them to the assembled request; `false` records assembled requests only.  |
+| `diskBudget`  | number or false       | `268435456` (256 MiB) | Initial value. Total retention budget. `false` disables the byte budget. `rotateBytes` is a deprecated alias.                                  |
+| `retention`   | object                | see below             | Initial values for `maxAgeDays` (30) and `maxSessions` (200); `maxTotalBytes` is a legacy alias of `diskBudget`. See [Disk usage](#disk-usage). |
+| `maintenance` | boolean               | `true`                | Server policy: allow the viewer to delete sessions. Read from the configuration on every start; not stored and not editable in the app.          |
 
 Default paths when `directory` is not set:
 
@@ -414,73 +418,62 @@ Default paths when `directory` is not set:
 | macOS   | `~/Library/Application Support/opencode/prompt-logger`                                                               |
 | Linux   | `$XDG_STATE_HOME/opencode/prompt-logger`, or `~/.local/state/opencode/prompt-logger` when `XDG_STATE_HOME` is unset |
 
-> **HTTP bodies are opt-in.** A configuration that does not set `http` records
-> assembled requests only. Set `"http": true` (or use the viewer switch) to keep
-> the exact provider bytes. Existing stores and explicit `http` values are
-> unchanged.
+> **HTTP bodies are opt-in.** A fresh install whose configuration does not set
+> `http` records assembled requests only. Set `"http": true` (or use the viewer
+> switch) to keep the exact provider bytes. Existing stores keep their stored
+> value.
 
-### Runtime overrides
+### Settings
 
-The viewer can change `enabled`, `http`, `diskBudget` (the total disk budget),
-`retention.maxAgeDays` and `retention.maxSessions` without a restart. Those
-choices are stored in the plugin's server-side storage, not written back to
-`opencode.json(c)`, and they take precedence:
+The TUI settings dialog (`c` in the panel, or **Prompt logger settings** in the
+palette) and the Desktop **Settings → Prompt logger** page edit the same stored
+object: `enabled`, `http`, `diskBudget`, `retentionMaxAgeDays`,
+`retentionMaxSessions` and `directory`. Changes apply immediately, except
+`directory`, which applies on the next server start.
+
+The values live in the plugin's server storage, not in `opencode.json(c)`:
 
 ```text
-viewer override  >  opencode.json(c) option  >  built-in default
+app setting  >  built-in default
 ```
 
-The settings page and the TUI settings dialog always show the effective value
-and its origin, and **Reset to configuration** removes every override. The
-storage path (`directory`) and `maintenance` are intentionally not
-overridable: moving the store is a configuration decision, and `maintenance` is
-the guardrail that can forbid destructive actions on a shared server.
+There is no configuration layer at runtime. **Reset** restores the built-in
+defaults and clears the session scope; it does not delete log data. Settings are
+global to the plugin, not to one project. A running location re-checks them at
+most about once per second, and an RPC event pushes a change to open TUI and
+Desktop windows immediately.
 
-These overrides are global to the plugin, not to one project. A running
-location re-checks them on demand, at most about once per second, so a change
-made in one window or project reaches existing sessions in every active
-location within about a second; no restart is needed.
+`maintenance` is the one exception: it is a server policy, read from the plugin
+configuration on every start, so a shared server can keep destructive actions
+read-only regardless of what a viewer asks for.
 
 The same server-side storage holds the **session scope**. By default every
 session is recorded. **Log only this session** (`Shift+L` in the TUI, the
 desktop switch, or `/prompt-log-only`) switches the scope to `only` and selects
 that session; **Clear selected** pauses logging without falling back to every
-session. Selecting a session while the master switch is off turns it on with a
-runtime override. The scope affects only future writes — the viewer still shows
-every session already on disk — and **Reset to configuration** clears it too.
-Like the overrides, the scope is global and reaches running locations within
-about a second.
+session. Selecting a session while the master switch is off turns it on. The
+scope affects only future writes — the viewer still shows every session already
+on disk — and **Reset** clears it too. Like the settings, the scope is global
+and reaches running locations within about a second.
 
 ## Enabling, disabling and uninstalling
 
 ### Enable
 
 Enabled is the default: after installing, the plugin starts logging on the
-next model request. `enabled: true` is optional and only useful to make the
-intent explicit in a shared config.
+next model request. Use the settings page or the TUI dialog to change it later.
 
 ### Disable
 
-Both ways below need a config reload: `opencode service restart`, or wait for
-the config watcher to reload it.
+**1. The settings page (recommended).** Turn off **Log model requests** in
+**Settings → Prompt logger** (Desktop) or press `c` in the prompt log panel
+(TUI). The plugin stays installed and loaded: its hooks return immediately, it
+creates no store directory, and it writes nothing. The viewer RPC remains
+available, so the same switch turns logging back on. The setting is stored in the
+plugin storage and needs no restart.
 
-**1. The `enabled` option (recommended).** The plugin stays installed and
-loaded: its hooks return immediately, it creates no store directory, and it writes
-nothing. The viewer RPC remains available; the settings page can turn logging
-back on through a runtime override without editing the config.
-
-```jsonc
-{
-  "plugins": [
-    {
-      "package": "opencode-prompt-logger",
-      "options": { "enabled": false }
-    }
-  ]
-}
-```
-
-Set `"enabled": true` again (or remove the option) to go back to logging.
+> The `enabled` option in `opencode.json(c)` only seeds a fresh install. It does
+> not override a stored setting; use the app after the first run.
 
 **2. The plugin ID in `plugins`.** OpenCode processes `plugins` entries in
 order, and an ID prefixed with `-` disables everything registered so far. The
@@ -509,6 +502,11 @@ opencode plugin remove opencode-prompt-logger
 Or remove the package entry from `plugins` in your `opencode.json(c)` and
 restart OpenCode. Then delete the store, which the plugin will not touch again
 (`rm -rf "$ROOT/sessions"`; see [Truncate](#truncate) for how to set `$ROOT`).
+
+The stored settings and session scope remain in OpenCode's plugin KV namespace
+(`~/.local/share/opencode/opencode.db`, table `kv`, keys prefixed with
+`plugin:<plugin id>:`). They are harmless and are reused if you reinstall. To
+clear them, use **Reset** before removing the plugin.
 
 ## Storage format
 
@@ -564,9 +562,10 @@ function inspect(client: OpenCodeClient) {
 
 The definition is `PromptLogger`; the generated client returns schema-typed
 `unknown`, so `promptLogApi` is the one place that casts and clamps. The current
-contract is version 5. The methods are `status`, `list`, `read`, `search`,
-`truncate`, `updateSettings`, `resetSettings` and `updateSessionScope`, plus the
-coalesced `changed` event.
+contract is version 6. The methods are `status`, `list`, `read`, `search`,
+`truncate`, `getSettings`, `setSettings`, `resetSettings` and
+`updateSessionScope`, plus the coalesced `changed` event and the
+`settingsChanged` event.
 A list entry carries an opaque `key` and a `cursor`; pass `key` to `read` and
 the last `cursor` to the next `list`. `search` covers the system prompt,
 messages, HTTP bodies and metadata. `truncate("current")` requires `sessionID`;
@@ -577,9 +576,11 @@ full read, 2 s / 128 MB per search.
 `read` takes `key` and an optional `maxBytes`: omit it for the 2 MB preview, or
 ask for up to 16 MB for an explicit full read. The response carries
 `moreAvailable` and `fullBytes` so a viewer knows whether loading more can help.
-`status.sessionScope` carries `{ mode, sessions, max }`. `updateSessionScope`
+`status.sessionScope` carries `{ mode, sessions, max }`. `getSettings` and
+`setSettings` move the complete settings object; `setSettings` replaces it and
+emits `settingsChanged` with the new settings and scope. `updateSessionScope`
 takes one of `mode: "all" | "only"` or `action: "only" | "disarm" | "clear"`
-(the latter two need a `sessionID`); it returns the new scope and the effective
+(the latter two need a `sessionID`); it returns the new scope and the stored
 settings, because selecting a session can turn logging on.
 
 ## Analysing the store
@@ -729,7 +730,7 @@ so it stays usable on large sessions; `rg` is faster for a first pass.
 
 ## Verify
 
-After configuring, restart OpenCode and check:
+After configuring a fresh install, restart OpenCode and check:
 
 1. `opencode plugin list` includes `prompt-logger`.
 2. Send one prompt to the agent.
@@ -751,8 +752,8 @@ After configuring, restart OpenCode and check:
 8. In a session, `/prompt-log` opens the panel, lists the requests and opens
    one; `Esc` closes it. Press `e` on a long section to expand it; press
    `Shift+E` when the request itself is truncated at 2 MB. The settings
-   dialog (`c`) changes a runtime option and **Reset to configuration** restores
-   the config value.
+   dialog (`c`) edits the stored settings; **Reset** restores the built-in
+   defaults.
 9. In Desktop, the session-header **Prompt log** button, the **Prompt log**
    side tab, the **+** menu and the palette command all open the panel; the
    **Prompt logger** settings page shows the path, size, cache, warnings and
@@ -791,8 +792,7 @@ bun run bench       # performance harness; add --budget to enforce ceilings
 bun run demo        # generate a synthetic store for manual QA
 ```
 
-- `src/core.ts` — options, hook event types, the enabled/HTTP predicates and the
-  disk-budget resolution.
+- `src/core.ts` — hook event types and the default disk budget.
 - `src/log/body.ts` — lossless request-body capture: raw bytes, compression
   detection, SHA-256, bounded decompression, UTF-8 text or base64.
 - `src/log/v2.ts` — the per-session store: deduplicating writer, request cache,
@@ -804,12 +804,13 @@ bun run demo        # generate a synthetic store for manual QA
   error type, limits and data contracts.
 - `src/rpc.ts` / `src/rpc-client.ts` — the JSON Schema contract and the typed
   client wrapper used by both viewers.
-- `src/settings.ts` — runtime overrides, precedence and validation.
+- `src/settings.ts` — the stored settings, defaults, validation and the one-time
+  migration from `opencode.json(c)` and `settings.v1`.
 - `src/session-scope.ts` — the per-session allowlist, its transitions and labels.
 - `src/runtime-state.ts` — the small TTL cache behind the settings and scope
   gates, with forced refreshes for the RPC handlers.
 - `src/index.ts` — the server plugin: hooks always registered and gated by the
-  effective settings and session scope, the writer, the viewer RPC and the
+  stored settings and session scope, the writer, the viewer RPC and the
   coalesced change event.
 - `src/tui.tsx` / `src/tui-panel/` — the TUI entry, session panel, keymap and
   request view.

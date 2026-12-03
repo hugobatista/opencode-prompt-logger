@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { createRuntimeState } from "../src/runtime-state"
+import { DEFAULT_SETTINGS } from "../src/settings"
 import { MAX_SESSION_SCOPE } from "../src/session-scope"
 
 function clock(start = 0) {
@@ -26,7 +27,7 @@ describe("runtime state", () => {
     let settingsReads = 0
     let scopeReads = 0
     const state = createRuntimeState(
-      {},
+      DEFAULT_SETTINGS,
       {
         settings: async () => {
           settingsReads += 1
@@ -43,9 +44,9 @@ describe("runtime state", () => {
     await state.refresh(true)
     expect(settingsReads).toBe(1)
     expect(scopeReads).toBe(1)
-    expect(state.effective.enabled).toBe(false)
-    expect(state.effective.diskBudget).toBe(1024)
-    expect(state.overrides).toEqual({ enabled: false, diskBudget: 1024 })
+    expect(state.settings.enabled).toBe(false)
+    expect(state.settings.diskBudget).toBe(1024)
+    expect(state.settings.retentionMaxAgeDays).toBe(DEFAULT_SETTINGS.retentionMaxAgeDays)
     expect(state.scope.sessions).toEqual(["ses_1"])
 
     for (let index = 0; index < 100; index += 1) await state.refresh()
@@ -58,15 +59,16 @@ describe("runtime state", () => {
     expect(scopeReads).toBe(2)
   })
 
-  test("applies local changes immediately and resets to the configuration", async () => {
+  test("applies local changes immediately and resets to the initial snapshot", async () => {
     const time = clock()
     let reads = 0
+    const initial = { ...DEFAULT_SETTINGS, enabled: false }
     const state = createRuntimeState(
-      { enabled: false },
+      initial,
       {
         settings: async () => {
           reads += 1
-          return { enabled: false }
+          return initial
         },
         scope: async () => {
           reads += 1
@@ -77,17 +79,17 @@ describe("runtime state", () => {
     )
 
     await state.refresh(true)
-    state.applySettings({ enabled: true, retentionMaxAgeDays: 7 })
+    state.applySettings({ ...DEFAULT_SETTINGS, enabled: true, retentionMaxAgeDays: 7 })
     state.applyScope({ mode: "only", sessions: ["ses_1"], max: MAX_SESSION_SCOPE })
-    expect(state.effective.enabled).toBe(true)
-    expect(state.effective.retentionMaxAgeDays).toBe(7)
+    expect(state.settings.enabled).toBe(true)
+    expect(state.settings.retentionMaxAgeDays).toBe(7)
     expect(state.scope.sessions).toEqual(["ses_1"])
 
     await state.refresh()
     expect(reads).toBe(2)
 
     state.reset()
-    expect(state.effective.enabled).toBe(false)
+    expect(state.settings.enabled).toBe(false)
     expect(state.scope).toEqual({ mode: "all", sessions: [], max: MAX_SESSION_SCOPE })
   })
 
@@ -96,7 +98,7 @@ describe("runtime state", () => {
     let fail = false
     let errors = 0
     const state = createRuntimeState(
-      {},
+      DEFAULT_SETTINGS,
       {
         settings: async () => {
           if (fail) throw new Error("settings unavailable")
@@ -120,7 +122,7 @@ describe("runtime state", () => {
     fail = true
     time.advance(1_001)
     await state.refresh()
-    expect(state.effective.enabled).toBe(false)
+    expect(state.settings.enabled).toBe(false)
     expect(state.scope.sessions).toEqual(["ses_1"])
     expect(errors).toBe(2)
 
@@ -134,7 +136,7 @@ describe("runtime state", () => {
     const pending = deferred<unknown>()
     let settingsReads = 0
     const state = createRuntimeState(
-      {},
+      DEFAULT_SETTINGS,
       {
         settings: async () => {
           settingsReads += 1
@@ -146,16 +148,16 @@ describe("runtime state", () => {
     )
 
     await state.refresh(true)
-    expect(state.effective.enabled).toBe(true)
+    expect(state.settings.enabled).toBe(true)
 
     time.advance(1_001)
     const refresh = state.refresh()
     await Promise.resolve()
-    state.applySettings({ enabled: false })
+    state.applySettings({ ...DEFAULT_SETTINGS, enabled: false })
     pending.resolve({ enabled: true })
     await refresh
 
-    expect(state.effective.enabled).toBe(false)
+    expect(state.settings.enabled).toBe(false)
   })
 
   test("deduplicates concurrent refreshes", async () => {
@@ -163,7 +165,7 @@ describe("runtime state", () => {
     const gate = deferred<unknown>()
     let settingsReads = 0
     const state = createRuntimeState(
-      {},
+      DEFAULT_SETTINGS,
       {
         settings: async () => {
           settingsReads += 1
@@ -184,6 +186,6 @@ describe("runtime state", () => {
     await Promise.all([first, second])
 
     expect(settingsReads).toBe(2)
-    expect(state.effective.enabled).toBe(false)
+    expect(state.settings.enabled).toBe(false)
   })
 })

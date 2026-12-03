@@ -1,94 +1,155 @@
 import { describe, expect, test } from "bun:test"
 import {
-  MAX_OVERRIDE_DISK_BUDGET,
-  mergeSettings,
-  overridesForStorage,
-  parseOverrides,
-  settingsView,
+  DEFAULT_SETTINGS,
+  MAX_SETTINGS_DIRECTORY,
+  MAX_SETTINGS_DISK_BUDGET,
+  MAX_SETTINGS_RETENTION_SESSIONS,
+  defaultSettings,
+  hasSettingsShape,
+  isValidSettings,
+  pickSettings,
+  sanitizeSettings,
+  settingsFromEnvelope,
+  settingsFromOptions,
 } from "../src/settings"
 
 describe("settings", () => {
-  test("merges configuration and overrides with override precedence", () => {
-    expect(mergeSettings({}, {})).toEqual({
+  test("defaults are complete and every call returns a fresh copy", () => {
+    expect(DEFAULT_SETTINGS).toEqual({
       enabled: true,
       http: false,
       diskBudget: 256 * 1024 * 1024,
       retentionMaxAgeDays: 30,
       retentionMaxSessions: 200,
+      directory: "",
     })
-    expect(mergeSettings({ enabled: false, http: false, diskBudget: 1024 }, { enabled: true })).toEqual({
-      enabled: true,
-      http: false,
+    const first = defaultSettings() as { enabled: boolean }
+    first.enabled = false
+    expect(defaultSettings().enabled).toBe(true)
+  })
+
+  test("sanitizes stored values field by field", () => {
+    expect(sanitizeSettings(null)).toEqual(DEFAULT_SETTINGS)
+    expect(sanitizeSettings("x")).toEqual(DEFAULT_SETTINGS)
+    expect(sanitizeSettings([])).toEqual(DEFAULT_SETTINGS)
+    expect(
+      sanitizeSettings({
+        enabled: false,
+        http: true,
+        diskBudget: 1024,
+        retentionMaxAgeDays: 0,
+        retentionMaxSessions: 50,
+        directory: "  ~/logs  ",
+      }),
+    ).toEqual({
+      enabled: false,
+      http: true,
       diskBudget: 1024,
-      retentionMaxAgeDays: 30,
-      retentionMaxSessions: 200,
+      retentionMaxAgeDays: 0,
+      retentionMaxSessions: 50,
+      directory: "~/logs",
     })
-    expect(mergeSettings({}, { diskBudget: false })).toEqual({
-      enabled: true,
-      http: false,
-      diskBudget: 0,
-      retentionMaxAgeDays: 30,
-      retentionMaxSessions: 200,
-    })
-    expect(mergeSettings({ rotateBytes: 2048 }, {}).diskBudget).toBe(2048)
-    expect(mergeSettings({}, { rotateBytes: false }).diskBudget).toBe(0)
-    expect(mergeSettings({ http: true }, {})).toMatchObject({ http: true })
-    expect(mergeSettings({}, { http: true })).toMatchObject({ http: true })
-    expect(mergeSettings({}, { diskBudget: 4096.9 }).diskBudget).toBe(4096)
-    expect(mergeSettings({ retention: { maxAgeDays: 7, maxSessions: 50 } }, {})).toMatchObject({
+
+    expect(
+      sanitizeSettings({
+        enabled: "yes",
+        http: 1,
+        diskBudget: -1,
+        retentionMaxAgeDays: Number.NaN,
+        retentionMaxSessions: -1,
+        directory: 42,
+      }),
+    ).toEqual(DEFAULT_SETTINGS)
+  })
+
+  test("clamps and floors stored values to the same bounds as the RPC schema", () => {
+    expect(sanitizeSettings({ diskBudget: Number.MAX_SAFE_INTEGER }).diskBudget).toBe(
+      MAX_SETTINGS_DISK_BUDGET,
+    )
+    expect(sanitizeSettings({ diskBudget: 1024.9 }).diskBudget).toBe(1024)
+    expect(sanitizeSettings({ retentionMaxSessions: 1.5 }).retentionMaxSessions).toBe(1)
+    expect(
+      sanitizeSettings({ directory: "x".repeat(MAX_SETTINGS_DIRECTORY + 10) }).directory.length,
+    ).toBe(MAX_SETTINGS_DIRECTORY)
+  })
+
+  test("validates a user action strictly", () => {
+    expect(isValidSettings(DEFAULT_SETTINGS)).toBe(true)
+    expect(isValidSettings({ ...DEFAULT_SETTINGS, enabled: "yes" })).toBe(false)
+    expect(isValidSettings({ ...DEFAULT_SETTINGS, diskBudget: -1 })).toBe(false)
+    expect(isValidSettings({ ...DEFAULT_SETTINGS, diskBudget: 1.5 })).toBe(false)
+    expect(isValidSettings({ ...DEFAULT_SETTINGS, retentionMaxSessions: MAX_SETTINGS_RETENTION_SESSIONS + 1 })).toBe(
+      false,
+    )
+    expect(isValidSettings({ ...DEFAULT_SETTINGS, directory: 1 })).toBe(false)
+    expect(
+      isValidSettings({ ...DEFAULT_SETTINGS, directory: "x".repeat(MAX_SETTINGS_DIRECTORY + 1) }),
+    ).toBe(false)
+  })
+
+  test("reads the settings envelope used by the RPC", () => {
+    expect(settingsFromEnvelope(undefined)).toEqual(DEFAULT_SETTINGS)
+    expect(settingsFromEnvelope({})).toEqual(DEFAULT_SETTINGS)
+    expect(settingsFromEnvelope({ settings: { ...DEFAULT_SETTINGS, enabled: false } }).enabled).toBe(false)
+  })
+
+  test("distinguishes a complete stored object from partial legacy overrides", () => {
+    expect(hasSettingsShape(DEFAULT_SETTINGS)).toBe(true)
+    expect(hasSettingsShape({ ...DEFAULT_SETTINGS, diskBudget: -1 })).toBe(true)
+    expect(hasSettingsShape({ enabled: true, http: false })).toBe(false)
+    expect(hasSettingsShape(null)).toBe(false)
+    expect(hasSettingsShape([])).toBe(false)
+  })
+
+  test("strips status-only fields before a write", () => {
+    expect(
+      pickSettings({
+        ...DEFAULT_SETTINGS,
+        maintenance: true,
+        retention: { maxTotalBytes: null, maxAgeDays: 30, maxSessions: null },
+      } as never),
+    ).toEqual(DEFAULT_SETTINGS)
+  })
+
+  test("migrates the old configuration options", () => {
+    expect(settingsFromOptions(undefined)).toEqual(DEFAULT_SETTINGS)
+    expect(
+      settingsFromOptions({
+        enabled: false,
+        http: true,
+        diskBudget: 1024,
+        retention: { maxAgeDays: 7, maxSessions: 50 },
+        directory: "~/logs",
+      }),
+    ).toEqual({
+      enabled: false,
+      http: true,
+      diskBudget: 1024,
       retentionMaxAgeDays: 7,
       retentionMaxSessions: 50,
+      directory: "~/logs",
     })
-    expect(mergeSettings({}, { retentionMaxAgeDays: 0, retentionMaxSessions: 0 })).toMatchObject({
+
+    expect(settingsFromOptions({ rotateBytes: 2048 }).diskBudget).toBe(2048)
+    expect(settingsFromOptions({ diskBudget: 1024, retention: { maxTotalBytes: 2048 } }).diskBudget).toBe(2048)
+    expect(settingsFromOptions({ retention: { maxAgeDays: 0, maxSessions: 0 } })).toMatchObject({
       retentionMaxAgeDays: 0,
       retentionMaxSessions: 0,
     })
   })
 
-  test("reports the value and where it came from", () => {
-    expect(settingsView({}, {})).toEqual({
-      enabled: { value: true, origin: "config" },
-      http: { value: false, origin: "config" },
-      diskBudget: { value: 256 * 1024 * 1024, origin: "config" },
-      retentionMaxAgeDays: { value: 30, origin: "config" },
-      retentionMaxSessions: { value: 200, origin: "config" },
-    })
-    expect(settingsView({}, { enabled: false, http: false, diskBudget: 1024, retentionMaxAgeDays: 7 })).toEqual({
-      enabled: { value: false, origin: "override" },
-      http: { value: false, origin: "override" },
-      diskBudget: { value: 1024, origin: "override" },
-      retentionMaxAgeDays: { value: 7, origin: "override" },
-      retentionMaxSessions: { value: 200, origin: "config" },
-    })
-  })
-
-  test("rejects malformed stored values", () => {
-    expect(parseOverrides(null)).toBeNull()
-    expect(parseOverrides("x")).toBeNull()
-    expect(parseOverrides([])).toBeNull()
-    expect(parseOverrides({})).toEqual({})
-    expect(parseOverrides({ enabled: "yes", http: 1, diskBudget: "big" })).toEqual({})
-    expect(parseOverrides({ enabled: false, http: true, diskBudget: false })).toEqual({
-      enabled: false,
+  test("overlays the legacy v1 overrides on top of the configuration", () => {
+    expect(
+      settingsFromOptions(
+        { enabled: false, http: false, diskBudget: 1024 },
+        { enabled: true, http: true, diskBudget: false, retentionMaxAgeDays: 7 },
+      ),
+    ).toEqual({
+      ...DEFAULT_SETTINGS,
+      enabled: true,
       http: true,
-      diskBudget: false,
-    })
-    expect(parseOverrides({ rotateBytes: false })).toEqual({ diskBudget: false })
-    expect(parseOverrides({ diskBudget: 512, rotateBytes: 1024 })).toEqual({ diskBudget: 512 })
-    expect(parseOverrides({ diskBudget: -1 })).toEqual({})
-    expect(parseOverrides({ diskBudget: 1.9 })).toEqual({ diskBudget: 1 })
-    expect(parseOverrides({ diskBudget: Number.MAX_SAFE_INTEGER })).toEqual({
-      diskBudget: MAX_OVERRIDE_DISK_BUDGET,
-    })
-  })
-
-  test("persists only the keys that were overridden, under the new names", () => {
-    expect(overridesForStorage({})).toEqual({})
-    expect(overridesForStorage({ enabled: true, diskBudget: false })).toEqual({ enabled: true, diskBudget: false })
-    expect(overridesForStorage({ rotateBytes: false })).toEqual({ diskBudget: false })
-    expect(overridesForStorage({ retentionMaxAgeDays: 0, retentionMaxSessions: 50 })).toEqual({
-      retentionMaxAgeDays: 0,
-      retentionMaxSessions: 50,
+      diskBudget: 0,
+      retentionMaxAgeDays: 7,
     })
   })
 })
