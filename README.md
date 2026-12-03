@@ -436,6 +436,11 @@ storage path (`directory`) and `maintenance` are intentionally not
 overridable: moving the store is a configuration decision, and `maintenance` is
 the guardrail that can forbid destructive actions on a shared server.
 
+These overrides are global to the plugin, not to one project. A running
+location re-checks them on demand, at most about once per second, so a change
+made in one window or project reaches existing sessions in every active
+location within about a second; no restart is needed.
+
 The same server-side storage holds the **session scope**. By default every
 session is recorded. **Log only this session** (`Shift+L` in the TUI, the
 desktop switch, or `/prompt-log-only`) switches the scope to `only` and selects
@@ -443,6 +448,8 @@ that session; **Clear selected** pauses logging without falling back to every
 session. Selecting a session while the master switch is off turns it on with a
 runtime override. The scope affects only future writes — the viewer still shows
 every session already on disk — and **Reset to configuration** clears it too.
+Like the overrides, the scope is global and reaches running locations within
+about a second.
 
 ## Enabling, disabling and uninstalling
 
@@ -798,8 +805,12 @@ bun run demo        # generate a synthetic store for manual QA
 - `src/rpc.ts` / `src/rpc-client.ts` — the JSON Schema contract and the typed
   client wrapper used by both viewers.
 - `src/settings.ts` — runtime overrides, precedence and validation.
+- `src/session-scope.ts` — the per-session allowlist, its transitions and labels.
+- `src/runtime-state.ts` — the small TTL cache behind the settings and scope
+  gates, with forced refreshes for the RPC handlers.
 - `src/index.ts` — the server plugin: hooks always registered and gated by the
-  effective settings, the writer, the viewer RPC and the coalesced change event.
+  effective settings and session scope, the writer, the viewer RPC and the
+  coalesced change event.
 - `src/tui.tsx` / `src/tui-panel/` — the TUI entry, session panel, keymap and
   request view.
 - `src/gui.tsx` / `src/gui/` — the desktop panel, settings page and styles.

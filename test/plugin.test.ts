@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, test } from "bun:test"
+import { afterAll, describe, expect, setSystemTime, test } from "bun:test"
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs"
 import { gzipSync } from "node:zlib"
 import { tmpdir } from "node:os"
@@ -28,10 +28,14 @@ function readRecords(file: string): Array<Record<string, unknown>> {
 }
 
 /** Minimal plugin context: records hooks, storage and RPC handlers. */
-async function createHarness(options: Options, initialStorage?: Record<string, unknown>) {
+async function createHarness(
+  options: Options,
+  initialStorage?: Record<string, unknown>,
+  sharedStorage?: Map<string, unknown>,
+) {
   const hooks = new Map<string, Callback[]>()
   const handlers = new Map<string, Handler>()
-  const storage = new Map<string, unknown>(Object.entries(initialStorage ?? {}))
+  const storage = sharedStorage ?? new Map<string, unknown>(Object.entries(initialStorage ?? {}))
   const emitted: unknown[][] = []
 
   const ctx = {
@@ -596,5 +600,86 @@ describe("prompt-logger plugin", () => {
     expect(mixed.type).toBe("bad_request")
     expect(harness.storage.has("sessionScope")).toBe(false)
     await harness.cleanup()
+  })
+
+  test("status sees settings written by another location without waiting", async () => {
+    const store = storeOf("cross-location-status")
+    const storage = new Map<string, unknown>()
+    const first = await createHarness({ directory: store }, undefined, storage)
+    const second = await createHarness({ directory: store }, undefined, storage)
+
+    await first.call("updateSettings", { enabled: false })
+    const status = (await second.call("status")) as StatusResponse
+    expect(status.settings.enabled).toEqual({ value: false, origin: "override" })
+
+    await second.cleanup()
+    await first.cleanup()
+  })
+
+  test("a settings change in another location reaches a running session", async () => {
+    const store = storeOf("cross-location-settings")
+    const storage = new Map<string, unknown>()
+    const first = await createHarness({ directory: store }, undefined, storage)
+    const second = await createHarness({ directory: store }, undefined, storage)
+
+    await first.call("updateSettings", { enabled: false })
+    const future = Date.now() + 1_100
+    setSystemTime(new Date(future))
+    try {
+      await second.run("context", contextEvent("ses_1"))
+    } finally {
+      setSystemTime()
+    }
+    expect((await waitList(second)).entries).toHaveLength(0)
+
+    await second.cleanup()
+    await first.cleanup()
+  })
+
+  test("a scope change in another location reaches a running session", async () => {
+    const store = storeOf("cross-location-scope")
+    const storage = new Map<string, unknown>()
+    const first = await createHarness({ directory: store }, undefined, storage)
+    const second = await createHarness({ directory: store }, undefined, storage)
+
+    await first.call("updateSessionScope", { action: "only", sessionID: "ses_1" })
+    const future = Date.now() + 1_100
+    setSystemTime(new Date(future))
+    try {
+      await second.run("context", contextEvent("ses_1"))
+      await second.run("context", contextEvent("ses_2"))
+    } finally {
+      setSystemTime()
+    }
+
+    const page = await waitList(second)
+    expect(page.entries.map((entry) => entry.sessionID)).toEqual(["ses_1"])
+
+    await second.cleanup()
+    await first.cleanup()
+  })
+
+  test("selecting a session reads the current master switch from another location", async () => {
+    const store = storeOf("cross-location-enable")
+    const storage = new Map<string, unknown>()
+    const first = await createHarness({ directory: store }, undefined, storage)
+    const second = await createHarness({ directory: store }, undefined, storage)
+
+    await first.call("updateSettings", { enabled: false })
+    // `second` still has the setup snapshot (`enabled: true`). Selecting a
+    // session must refresh it before deciding whether to turn logging on.
+    const selected = (await second.call("updateSessionScope", {
+      action: "only",
+      sessionID: "ses_1",
+    })) as { effective: { enabled: boolean } }
+    expect(selected.effective.enabled).toBe(true)
+    expect(storage.get("settings")).toEqual({ enabled: true })
+
+    await second.run("context", contextEvent("ses_1"))
+    await second.run("context", contextEvent("ses_2"))
+    expect((await waitList(second)).entries.map((entry) => entry.sessionID)).toEqual(["ses_1"])
+
+    await second.cleanup()
+    await first.cleanup()
   })
 })
