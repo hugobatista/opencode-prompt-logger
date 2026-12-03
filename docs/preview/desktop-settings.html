@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Prompt logger — desktop settings</title>
+    <link rel="stylesheet" href="viewer.css" />
+  </head>
+  <body>
+    <div class="window">
+      <div class="titlebar">
+        <span class="app">OpenCode</span>
+        <span class="crumb"><b>Settings</b> · Extensions</span>
+        <span class="pill recording-glow">
+          <svg viewBox="0 0 16 16" aria-hidden="true">
+            <circle cx="8" cy="8" r="4" fill="currentColor" />
+            <circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-opacity="0.35" />
+          </svg>
+          Recording
+        </span>
+        <span class="chrome">— □ ×</span>
+      </div>
+
+      <div class="app-body">
+        <aside class="sidebar">
+          <div class="side-title">Settings</div>
+          <div class="side-item">General</div>
+          <div class="side-item">Appearance</div>
+          <div class="side-item">Keybinds</div>
+          <div class="side-item">Providers</div>
+          <div class="side-item active">Extensions</div>
+          <div class="annot">
+            <div class="annot-title">Safe defaults</div>
+            <div class="annot-row">
+              <span class="annot-check">✓</span>
+              <span class="annot-text"><b>HTTP bodies opt-in</b>Off by default</span>
+            </div>
+            <div class="annot-row">
+              <span class="annot-check">✓</span>
+              <span class="annot-text"><b>Bounded retention</b>256 MiB · 30 days · 200 sessions</span>
+            </div>
+            <div class="annot-row">
+              <span class="annot-check">✓</span>
+              <span class="annot-text"><b>Owner-only files</b>0600 files · 0700 directories</span>
+            </div>
+          </div>
+        </aside>
+
+        <main class="main">
+          <div class="settings">
+            <div class="settings-head">
+              <div>
+                <h1 class="settings-title">Prompt logger</h1>
+                <div class="settings-description">
+                  The assembled system prompt and raw provider bodies, stored on the server.
+                </div>
+              </div>
+              <span class="btn ghost">Refresh</span>
+            </div>
+
+            <div class="settings-section">
+              <h2>Logging</h2>
+              <div class="setting">
+                <div class="setting-copy">
+                  <div class="setting-title">Log model requests</div>
+                  <div class="setting-help">
+                    One row per model call with the assembled system prompt, the messages, the agent, the
+                    model and the tool names. Turning it off writes nothing.
+                  </div>
+                </div>
+                <span class="switch big on"></span>
+              </div>
+              <div class="setting">
+                <div class="setting-copy">
+                  <div class="setting-title">Log HTTP bodies</div>
+                  <div class="setting-help">
+                    Keep the exact provider bytes, after OpenCode lowers the request to the selected protocol.
+                    Usually the largest part of the store.
+                  </div>
+                </div>
+                <span class="switch big cue-ring"></span>
+              </div>
+              <div class="setting">
+                <div class="setting-copy">
+                  <div class="setting-title">Session scope</div>
+                  <div class="setting-help">
+                    Every session is recorded, subject to the master switch. Select a session from its prompt
+                    log panel to record only that session.
+                  </div>
+                </div>
+                <span class="btn">Log all sessions</span>
+              </div>
+            </div>
+
+            <div class="settings-section">
+              <h2>Retention <span class="cue-chip">bounded</span></h2>
+              <div class="setting">
+                <div class="setting-copy">
+                  <div class="setting-title">Retention budget</div>
+                  <div class="setting-help">Total store budget. The oldest sessions are removed first.</div>
+                </div>
+                <span class="setting-value">256 MB <span class="chevron">▾</span></span>
+              </div>
+              <div class="setting">
+                <div class="setting-copy">
+                  <div class="setting-title">Retention age</div>
+                  <div class="setting-help">Remove sessions inactive for longer than this.</div>
+                </div>
+                <span class="setting-value">30 days <span class="chevron">▾</span></span>
+              </div>
+              <div class="setting">
+                <div class="setting-copy">
+                  <div class="setting-title">Retention session count</div>
+                  <div class="setting-help">Keep at most this many sessions.</div>
+                </div>
+                <span class="setting-value">200 sessions <span class="chevron">▾</span></span>
+              </div>
+            </div>
+
+            <div class="settings-section">
+              <h2>Storage</h2>
+              <div class="setting">
+                <div class="setting-copy">
+                  <div class="setting-title">Storage directory</div>
+                  <div class="setting-help">A directory change applies on the next server start.</div>
+                </div>
+                <span class="setting-value mono">~/.local/state/opencode/prompt-logger</span>
+              </div>
+              <div class="setting">
+                <div class="setting-copy">
+                  <div class="setting-title">Store health</div>
+                  <div class="setting-help">48.2 MB · 1,204 requests · 3 sessions · files are owner-only (0600)</div>
+                </div>
+                <span class="btn">Reveal store</span>
+              </div>
+            </div>
+
+            <div class="settings-section">
+              <h2>Maintenance</h2>
+              <div class="setting">
+                <div class="setting-copy">
+                  <div class="setting-title">Delete actions</div>
+                  <div class="setting-help">
+                    Allow destructive actions from the viewer. This is a UI guardrail, not a security
+                    boundary.
+                  </div>
+                </div>
+                <span class="switch big on"></span>
+              </div>
+            </div>
+          </div>
+        </main>
+      </div>
+    </div>
+  </body>
+</html>

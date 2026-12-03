@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Prompt logger — terminal request list</title>
+    <link rel="stylesheet" href="viewer.css" />
+  </head>
+  <body>
+    <div class="terminal">
+      <div class="term-bar">
+        <span class="dots"><i></i><i></i><i></i></span>
+        opencode — acme/api
+      </div>
+
+      <div class="term-body">
+        <div>Prompt log · ~/.local/state/opencode/prompt-logger</div>
+        <div class="term-muted">size 48.2 MB · 1,204 requests</div>
+        <div class="term-muted">show session · type all · live on · logging all · http on · budget 256 MB</div>
+        <div class="tui-cues">
+          <span class="keycap"><b>Enter</b> open request</span>
+          <span class="keycap"><b>n</b> load older</span>
+          <span class="keycap"><b>?</b> help</span>
+        </div>
+        <div>&nbsp;</div>
+        <div class="term-row sel">14:32:08  context+http        ses_9f21a4a9  build      anthropic/claude-sonnet-4-6  412.8 KB  26 msg  body</div>
+        <div class="term-row">14:31:52  context             ses_9f21a4a9  build      anthropic/claude-sonnet-4-6  388.1 KB  25 msg</div>
+        <div class="term-row">14:31:31  context             ses_9f21a4a9  build      anthropic/claude-sonnet-4-6  361.7 KB  24 msg</div>
+        <div class="term-row">14:31:09  context+http        ses_9f21a4a9  build      anthropic/claude-sonnet-4-6  344.2 KB  23 msg  body</div>
+        <div class="term-row">14:30:47  context             ses_9f21a4a9  build      anthropic/claude-sonnet-4-6  318.9 KB  22 msg</div>
+        <div class="term-row">14:30:21  compaction+http     ses_9f21a4a9  build      anthropic/claude-sonnet-4-6  112.4 KB  42 msg  body</div>
+        <div class="term-row">14:29:58  context             ses_9f21a4a9  build      anthropic/claude-sonnet-4-6  286.3 KB  21 msg</div>
+        <div class="term-row">14:29:36  context+http        ses_9f21a4a9  build      anthropic/claude-sonnet-4-6  271.5 KB  20 msg  body</div>
+        <div class="term-row">14:29:12  generate+http       ses_c31b8f02  review     openai/gpt-5                18.9 KB   3 msg  body</div>
+        <div class="term-row">14:28:54  context             ses_c31b8f02  review     openai/gpt-5                164.7 KB  8 msg</div>
+        <div class="term-row">14:28:31  title               ses_9f21a4a9  —          anthropic/claude-haiku-4-5  2.1 KB    1 msg</div>
+        <div class="term-row">14:28:02  context+http        ses_9f21a4a9  build      anthropic/claude-sonnet-4-6  238.6 KB  19 msg  body</div>
+        <div class="term-row">14:27:40  context             ses_9f21a4a9  build      anthropic/claude-sonnet-4-6  221.0 KB  18 msg</div>
+        <div class="term-row">14:27:19  context             ses_9f21a4a9  build      anthropic/claude-sonnet-4-6  204.3 KB  17 msg</div>
+        <div class="term-row">14:26:57  context+http        ses_9f21a4a9  build      anthropic/claude-sonnet-4-6  188.1 KB  16 msg  body</div>
+        <div class="term-row">14:26:35  context             ses_9f21a4a9  build      anthropic/claude-sonnet-4-6  171.4 KB  15 msg</div>
+        <div>&nbsp;</div>
+        <div class="term-muted">j/k move · enter open · n more · ? help · esc close</div>
+      </div>
+
+      <div class="statusbar">
+        <span class="badge badge-cue">● log: all</span>
+        <span>~/code/acme/api</span>
+        <span>main</span>
+        <span>build · claude-sonnet-4-6</span>
+      </div>
+    </div>
+  </body>
+</html>

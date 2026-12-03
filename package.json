@@ -76,6 +76,7 @@
     "dev:gui": "vite build --watch",
     "bench": "bun run scripts/bench.ts",
     "demo": "bun run scripts/demo.ts",
+    "screenshots": "bun run scripts/screenshots.ts",
     "check:package": "bun run scripts/check-package.ts",
     "prepublishOnly": "bun run typecheck && bun run build && bun test && bun run check:package"
   },

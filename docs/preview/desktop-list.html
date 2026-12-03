@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Prompt logger — desktop request list</title>
+    <link rel="stylesheet" href="viewer.css" />
+  </head>
+  <body>
+    <div class="window">
+      <div class="titlebar">
+        <span class="app">OpenCode</span>
+        <span class="crumb"><b>acme/api</b> · Fix the auth redirect</span>
+        <span class="pill recording-glow">
+          <svg viewBox="0 0 16 16" aria-hidden="true">
+            <circle cx="8" cy="8" r="4" fill="currentColor" />
+            <circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-opacity="0.35" />
+          </svg>
+          Recording
+        </span>
+        <span class="chrome">— □ ×</span>
+      </div>
+
+      <div class="app-body">
+        <aside class="sidebar">
+          <div class="side-title">acme / api</div>
+          <div class="side-item active">Fix the auth redirect</div>
+          <div class="side-item">Add rate limiting to uploads</div>
+          <div class="side-item">Refactor the session store</div>
+          <div class="side-item">Update the deployment docs</div>
+          <div class="annot">
+            <div class="annot-title">This view</div>
+            <div class="annot-row">
+              <span class="dot dot-messages"></span>
+              <span class="annot-text"><b>Newest first</b>One row per model call</span>
+            </div>
+            <div class="annot-row">
+              <span class="dot dot-http"></span>
+              <span class="annot-text"><b>body = raw HTTP body</b>Provider bytes were captured</span>
+            </div>
+            <div class="annot-row">
+              <span class="dot dot-messages"></span>
+              <span class="annot-text"><b>Live follows new requests</b>No manual refresh needed</span>
+            </div>
+            <div class="annot-row">
+              <span class="dot dot-tools"></span>
+              <span class="annot-text"><b>Log only this session</b>Limits future writes</span>
+            </div>
+          </div>
+          <div class="side-foot">3 sessions recorded</div>
+        </aside>
+
+        <main class="main">
+          <div class="tabs">
+            <span class="tab">Chat</span>
+            <span class="tab active">
+              <svg viewBox="0 0 16 16" aria-hidden="true">
+                <circle cx="8" cy="8" r="4" fill="currentColor" />
+                <circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-opacity="0.35" />
+              </svg>
+              Prompt log
+            </span>
+          </div>
+
+          <section class="panel">
+            <div class="panel-head">
+              <div class="title-row">
+                <span class="panel-title">Prompt log</span>
+                <span class="panel-subtitle"
+                  >~/.local/state/opencode/prompt-logger · 48.2 MB · 1,204 requests</span
+                >
+              </div>
+              <div class="controls">
+                <span class="control"><span class="label">Show</span> This session <span class="chevron">▾</span></span>
+                <span class="control"><span class="label">Type</span> All requests <span class="chevron">▾</span></span>
+                <span class="control search">Search prompt content…</span>
+                <span class="control"><span class="switch on"></span> Live</span>
+                <span class="control cue-ring"><span class="switch"></span> Log only this session</span>
+                <span class="btn ghost">Refresh</span>
+                <span class="btn ghost">Settings</span>
+              </div>
+            </div>
+
+            <div class="panel-body">
+              <div class="row sel">14:32:08  context+http        ses_9f21a4a9  build      anthropic/claude-sonnet-4-6  412.8 KB  26 msg  body</div>
+              <div class="row">14:31:52  context             ses_9f21a4a9  build      anthropic/claude-sonnet-4-6  388.1 KB  25 msg</div>
+              <div class="row">14:31:31  context             ses_9f21a4a9  build      anthropic/claude-sonnet-4-6  361.7 KB  24 msg</div>
+              <div class="row">14:31:09  context+http        ses_9f21a4a9  build      anthropic/claude-sonnet-4-6  344.2 KB  23 msg  body</div>
+              <div class="row">14:30:47  context             ses_9f21a4a9  build      anthropic/claude-sonnet-4-6  318.9 KB  22 msg</div>
+              <div class="row">14:30:21  compaction+http     ses_9f21a4a9  build      anthropic/claude-sonnet-4-6  112.4 KB  42 msg  body</div>
+              <div class="row">14:29:58  context             ses_9f21a4a9  build      anthropic/claude-sonnet-4-6  286.3 KB  21 msg</div>
+              <div class="row">14:29:36  context+http        ses_9f21a4a9  build      anthropic/claude-sonnet-4-6  271.5 KB  20 msg  body</div>
+              <div class="row http">14:29:12  generate+http       ses_c31b8f02  review     openai/gpt-5                18.9 KB   3 msg  body</div>
+              <div class="row">14:28:54  context             ses_c31b8f02  review     openai/gpt-5                164.7 KB  8 msg</div>
+              <div class="row">14:28:31  title               ses_9f21a4a9  —          anthropic/claude-haiku-4-5  2.1 KB    1 msg</div>
+              <div class="row">14:28:02  context+http        ses_9f21a4a9  build      anthropic/claude-sonnet-4-6  238.6 KB  19 msg  body</div>
+              <div class="row">14:27:40  context             ses_9f21a4a9  build      anthropic/claude-sonnet-4-6  221.0 KB  18 msg</div>
+              <div class="row">14:27:19  context             ses_9f21a4a9  build      anthropic/claude-sonnet-4-6  204.3 KB  17 msg</div>
+              <div class="row">14:26:57  context+http        ses_9f21a4a9  build      anthropic/claude-sonnet-4-6  188.1 KB  16 msg  body</div>
+              <div class="row">14:26:35  context             ses_9f21a4a9  build      anthropic/claude-sonnet-4-6  171.4 KB  15 msg</div>
+              <div class="list-hint">
+                <span class="keycap"><b>↵</b> open request</span>
+                <span>Click any row to inspect the full prompt</span>
+              </div>
+            </div>
+
+            <div class="panel-footer">
+              <span class="btn">Load older</span>
+              <span class="btn danger">Delete session log</span>
+              <span class="btn ghost">Reveal store</span>
+            </div>
+          </section>
+        </main>
+      </div>
+    </div>
+  </body>
+</html>

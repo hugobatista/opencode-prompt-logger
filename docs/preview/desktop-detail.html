@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Prompt logger — desktop request detail</title>
+    <link rel="stylesheet" href="viewer.css" />
+  </head>
+  <body>
+    <div class="window">
+      <div class="titlebar">
+        <span class="app">OpenCode</span>
+        <span class="crumb"><b>acme/api</b> · Fix the auth redirect</span>
+        <span class="pill recording-glow">
+          <svg viewBox="0 0 16 16" aria-hidden="true">
+            <circle cx="8" cy="8" r="4" fill="currentColor" />
+            <circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-opacity="0.35" />
+          </svg>
+          Recording
+        </span>
+        <span class="chrome">— □ ×</span>
+      </div>
+
+      <div class="app-body">
+        <aside class="sidebar">
+          <div class="side-title">acme / api</div>
+          <div class="side-item active">Fix the auth redirect</div>
+          <div class="side-item">Add rate limiting to uploads</div>
+          <div class="side-item">Refactor the session store</div>
+          <div class="side-item">Update the deployment docs</div>
+          <div class="annot">
+            <div class="annot-title">In this request</div>
+            <div class="annot-row">
+              <span class="pin pin-system">1</span>
+              <span class="annot-text"><b>System prompt</b>134 KB assembled</span>
+            </div>
+            <div class="annot-row">
+              <span class="pin pin-messages">2</span>
+              <span class="annot-text"><b>Messages</b>26 in provider order</span>
+            </div>
+            <div class="annot-row">
+              <span class="pin pin-tools">3</span>
+              <span class="annot-text"><b>Tools</b>18 schemas offered</span>
+            </div>
+            <div class="annot-row">
+              <span class="pin pin-http">4</span>
+              <span class="annot-text"><b>HTTP body</b>412 KB raw payload</span>
+            </div>
+          </div>
+          <div class="side-foot">3 sessions recorded</div>
+        </aside>
+
+        <main class="main">
+          <div class="tabs">
+            <span class="tab">Chat</span>
+            <span class="tab active">
+              <svg viewBox="0 0 16 16" aria-hidden="true">
+                <circle cx="8" cy="8" r="4" fill="currentColor" />
+                <circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-opacity="0.35" />
+              </svg>
+              Prompt log
+            </span>
+          </div>
+
+          <section class="panel">
+            <div class="panel-head">
+              <div class="title-row">
+                <span class="panel-title">Prompt log</span>
+                <span class="panel-subtitle"
+                  >~/.local/state/opencode/prompt-logger · 48.2 MB · 1,204 requests</span
+                >
+              </div>
+              <div class="controls">
+                <span class="control"><span class="label">Show</span> This session <span class="chevron">▾</span></span>
+                <span class="control"><span class="label">Type</span> All requests <span class="chevron">▾</span></span>
+                <span class="control search">Search prompt content…</span>
+                <span class="control"><span class="switch on"></span> Live</span>
+                <span class="control"><span class="switch"></span> Log only this session</span>
+                <span class="btn ghost">Refresh</span>
+                <span class="btn ghost">Settings</span>
+              </div>
+            </div>
+
+            <div class="detail-head">
+              <span class="btn ghost">← Back</span>
+              <span class="detail-title"
+                >14:32:08 · assembled/context · ses_9f21a4a9c3f2 · 412.8 KB · 26 messages · HTTP body</span
+              >
+            </div>
+
+            <div class="detail">
+              <section class="section metadata">
+                <h3>Metadata</h3>
+                <pre class="kv"><b>at:</b> 2026-12-03T14:32:08.412Z
+<b>type:</b> assembled
+<b>kind:</b> context
+<b>sessionID:</b> ses_9f21a4a9c3f2
+<b>agent:</b> build
+<b>model:</b> anthropic/claude-sonnet-4-6
+<b>http body:</b> captured (gzip, 96.4 KB on the wire)</pre>
+              </section>
+
+              <section class="section system">
+                <h3>System prompt (134.2 KB) <span class="pin pin-system">1</span></h3>
+                <pre># Agent instructions
+You are OpenCode, a careful coding agent. Follow the repository conventions.
+
+## AGENTS.md
+- ~/code/acme/api/AGENTS.md
+- ~/.config/opencode/AGENTS.md
+
+## Skills
+  &lt;skill id="handoff"&gt;Write a handoff brief…&lt;/skill&gt;
+  &lt;skill id="review"&gt;Review a pull request…&lt;/skill&gt;
+<span class="more">… 4,182 more lines</span></pre>
+              </section>
+
+              <section class="section messages">
+                <h3>Messages (26) <span class="pin pin-messages">2</span></h3>
+                <pre>messages: 26
+1. user
+2. assistant
+3. tool
+<span class="more">… 23 more</span></pre>
+              </section>
+
+              <section class="section tools">
+                <h3>Tools (18) <span class="pin pin-tools">3</span></h3>
+                <pre>read, write, edit, shell, grep, glob, task, todowrite, todoread, webfetch,
+websearch, list, patch, question, skill, bash, apply_patch, invalid</pre>
+              </section>
+
+              <section class="section http">
+                <h3>HTTP request metadata</h3>
+                <pre class="kv"><b>url:</b> https://api.anthropic.com/v1/messages
+<b>encoding:</b> gzip · <b>content-type:</b> application/json
+<b>wire bytes:</b> 96.4 KB · <b>decoded bytes:</b> 412.8 KB</pre>
+              </section>
+
+              <section class="section http">
+                <h3>HTTP request body (412.8 KB) <span class="pin pin-http">4</span></h3>
+                <pre><span class="tp">{</span>
+  <span class="tk">"model"</span><span class="tp">:</span> <span class="ts">"claude-sonnet-4-6"</span><span class="tp">,</span>  <span class="tk">"max_tokens"</span><span class="tp">:</span> <span class="tn">8192</span><span class="tp">,</span>
+  <span class="tk">"system"</span><span class="tp">:</span> <span class="tp">[{</span> <span class="tk">"type"</span><span class="tp">:</span> <span class="ts">"text"</span><span class="tp">,</span> <span class="tk">"text"</span><span class="tp">:</span> <span class="ts">"# Agent instructions…"</span> <span class="tp">}],</span>
+  <span class="tk">"tools"</span><span class="tp">:</span> <span class="tp">[{</span> <span class="tk">"name"</span><span class="tp">:</span> <span class="ts">"read"</span> <span class="tp">},</span> <span class="tp">{</span> <span class="tk">"name"</span><span class="tp">:</span> <span class="ts">"write"</span> <span class="tp">},</span> <span class="tp">{</span> <span class="tk">"name"</span><span class="tp">:</span> <span class="ts">"edit"</span> <span class="tp">}],</span>
+  <span class="tk">"messages"</span><span class="tp">:</span> <span class="tp">[{</span> <span class="tk">"role"</span><span class="tp">:</span> <span class="ts">"user"</span><span class="tp">,</span> <span class="tk">"content"</span><span class="tp">:</span> <span class="ts">"Fix the redirect after login…"</span> <span class="tp">}]</span>
+<span class="tp">}</span></pre>
+              </section>
+            </div>
+
+            <div class="panel-footer">
+              <span class="btn">Copy JSON</span>
+              <span class="btn">Load complete entry</span>
+              <span class="btn ghost">Reveal request</span>
+              <span class="btn ghost">Reveal body</span>
+              <span class="btn ghost">Refresh</span>
+            </div>
+          </section>
+        </main>
+      </div>
+    </div>
+  </body>
+</html>

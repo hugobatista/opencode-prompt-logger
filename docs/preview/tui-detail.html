@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Prompt logger — terminal request detail</title>
+    <link rel="stylesheet" href="viewer.css" />
+  </head>
+  <body>
+    <div class="terminal">
+      <div class="term-bar">
+        <span class="dots"><i></i><i></i><i></i></span>
+        opencode — acme/api
+      </div>
+
+      <div class="term-body">
+        <div>14:32:08 · assembled/context · ses_9f21a4a9c3f2 · 412.8 KB · 26 messages · HTTP body</div>
+        <div class="term-muted">section page 1 of 4 · j/k scroll · e expand · shift+e full · esc back · q close</div>
+        <div>&nbsp;</div>
+        <div class="term-muted"><b>== Metadata ==</b></div>
+        <div><span class="term-blue">at</span>: 2026-12-03T14:32:08.412Z</div>
+        <div><span class="term-blue">type</span>: assembled</div>
+        <div><span class="term-blue">kind</span>: context</div>
+        <div><span class="term-blue">sessionID</span>: ses_9f21a4a9c3f2</div>
+        <div><span class="term-blue">agent</span>: build</div>
+        <div><span class="term-blue">model</span>: anthropic/claude-sonnet-4-6</div>
+        <div><span class="term-blue">http body</span>: captured (gzip, 96.4 KB on the wire)</div>
+        <div>&nbsp;</div>
+        <div class="term-blue"><b>== System prompt (134.2 KB) ==</b></div>
+        <div># Agent instructions</div>
+        <div>You are OpenCode, a careful coding agent. Follow the repository conventions and</div>
+        <div>prefer small, focused changes.</div>
+        <div>&nbsp;</div>
+        <div>## Environment</div>
+        <div>Working directory: ~/code/acme/api · Platform: darwin arm64</div>
+        <div>&nbsp;</div>
+        <div>## AGENTS.md</div>
+        <div>- ~/code/acme/api/AGENTS.md</div>
+        <div>- ~/.config/opencode/AGENTS.md</div>
+        <div>&nbsp;</div>
+        <div>## Skills</div>
+        <div>&lt;available_skills&gt;</div>
+        <div>  &lt;skill id="handoff"&gt;Write a handoff brief…&lt;/skill&gt;</div>
+        <div>  &lt;skill id="review"&gt;Review a pull request…&lt;/skill&gt;</div>
+        <div>&lt;/available_skills&gt;</div>
+        <div>&nbsp;</div>
+        <div class="term-green"><b>== Messages (26) ==</b></div>
+        <div>messages: 26</div>
+        <div>1. user</div>
+        <div>2. assistant</div>
+        <div>&nbsp;</div>
+        <div class="term-muted">1–30 of 96 lines · the request is displayed as sanitized plain text</div>
+        <div class="tui-cues bottom">
+          <span class="keycap"><b>e</b> expand</span>
+          <span class="keycap"><b>Shift+E</b> full request</span>
+          <span class="keycap"><b>Esc</b> back</span>
+        </div>
+      </div>
+
+      <div class="statusbar">
+        <span class="badge badge-cue">● log: all</span>
+        <span>~/code/acme/api</span>
+        <span>main</span>
+        <span>build · claude-sonnet-4-6</span>
+      </div>
+    </div>
+  </body>
+</html>
