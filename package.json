@@ -88,14 +88,14 @@
     "solid-js": ">=1.9.12"
   },
   "devDependencies": {
-    "@happy-dom/global-registrator": "20.0.11",
+    "@happy-dom/global-registrator": "21.0.4",
     "@opencode/plugin": "2.4.3",
     "@opencode/theme": "2.4.3",
     "@opentui/core": "0.9.9",
     "@opentui/solid": "0.9.9",
     "@types/bun": "^1.4.1",
     "@types/node": "^24.0.0",
-    "solid-js": "1.9.12",
+    "solid-js": "1.9.20",
     "typescript": "^5.8.0",
     "vite": "^7",
     "vite-plugin-solid": "^2.11"
