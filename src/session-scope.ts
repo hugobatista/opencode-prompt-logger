@@ -3,7 +3,7 @@
  * decides which sessions are written while it is on.
  *
  * The scope is runtime state, persisted in the plugin's server storage next to
- * the settings overrides. `mode: "all"` keeps the historical behaviour.
+ * the settings. `mode: "all"` keeps the historical behaviour.
  * `mode: "only"` writes the listed sessions and nothing else; an empty list is
  * a deliberate pause, not a fallback to every session.
  */

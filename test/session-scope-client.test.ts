@@ -10,6 +10,7 @@ const SETTINGS = {
   retentionMaxAgeDays: 0,
   retentionMaxSessions: 0,
   directory: "",
+  maintenance: true,
 } as const
 
 function fakeApi(scope: SessionScope, calls: unknown[]): PromptLogApi {

@@ -16,7 +16,7 @@ const BUDGET_PRESETS = [
 ] as const
 
 /**
- * Settings page: effective log settings, store health and the maintenance
+ * Settings page: stored log settings, store health and the maintenance
  * actions. It never lists records; the session panel is the viewer.
  */
 export function LogSettings() {
@@ -385,7 +385,7 @@ export function LogSettings() {
         <ctx.ui.SettingsRow
           id="reset"
           title="Reset settings"
-          description="Restores logging, HTTP capture, the disk budget, retention and the storage directory to their built-in defaults. It does not delete any log data."
+          description="Restores logging, HTTP capture, the disk budget, retention, the storage directory and delete actions to their built-in defaults. It does not delete any log data."
         >
           <ctx.ui.Button size="small" variant="neutral" disabled={busy()} onClick={() => void resetSettings()}>
             Reset
@@ -465,11 +465,15 @@ export function LogSettings() {
         <ctx.ui.SettingsRow
           id="maintenance"
           title="Delete actions"
-          description={`When disabled, every destructive action in this page and in the panel is refused. It is a server policy set by the maintenance option in the plugin configuration; it is intentionally not editable here. Current state: ${
-            maintenance() ? "enabled" : "disabled"
-          }.`}
+          description="When disabled, every destructive action in this page and in the panel is refused. This is a UI guardrail, not a security boundary: anyone who can edit these settings can turn it back on."
         >
-          <span data-slot="pl-path">{maintenance() ? "enabled" : "disabled"}</span>
+          <ctx.ui.Switch
+            label="Delete actions"
+            hideLabel
+            checked={maintenance()}
+            disabled={busy() || current() === undefined}
+            onChange={(checked) => patch((next) => ({ ...next, maintenance: checked }))}
+          />
         </ctx.ui.SettingsRow>
         <Show when={warnings().length > 0}>
           <ctx.ui.SettingsRow
@@ -484,7 +488,7 @@ export function LogSettings() {
         title="Maintenance"
         footer={
           <Show when={!maintenance()}>
-            <span data-slot="pl-warning">Maintenance is disabled in the configuration; the actions are read-only.</span>
+            <span data-slot="pl-warning">Delete actions are disabled in the settings; the actions are read-only.</span>
           </Show>
         }
       >

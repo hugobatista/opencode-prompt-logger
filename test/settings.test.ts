@@ -5,12 +5,10 @@ import {
   MAX_SETTINGS_DISK_BUDGET,
   MAX_SETTINGS_RETENTION_SESSIONS,
   defaultSettings,
-  hasSettingsShape,
   isValidSettings,
   pickSettings,
   sanitizeSettings,
   settingsFromEnvelope,
-  settingsFromOptions,
 } from "../src/settings"
 
 describe("settings", () => {
@@ -22,6 +20,7 @@ describe("settings", () => {
       retentionMaxAgeDays: 30,
       retentionMaxSessions: 200,
       directory: "",
+      maintenance: true,
     })
     const first = defaultSettings() as { enabled: boolean }
     first.enabled = false
@@ -40,6 +39,7 @@ describe("settings", () => {
         retentionMaxAgeDays: 0,
         retentionMaxSessions: 50,
         directory: "  ~/logs  ",
+        maintenance: false,
       }),
     ).toEqual({
       enabled: false,
@@ -48,6 +48,7 @@ describe("settings", () => {
       retentionMaxAgeDays: 0,
       retentionMaxSessions: 50,
       directory: "~/logs",
+      maintenance: false,
     })
 
     expect(
@@ -58,6 +59,7 @@ describe("settings", () => {
         retentionMaxAgeDays: Number.NaN,
         retentionMaxSessions: -1,
         directory: 42,
+        maintenance: 0,
       }),
     ).toEqual(DEFAULT_SETTINGS)
   })
@@ -76,6 +78,7 @@ describe("settings", () => {
   test("validates a user action strictly", () => {
     expect(isValidSettings(DEFAULT_SETTINGS)).toBe(true)
     expect(isValidSettings({ ...DEFAULT_SETTINGS, enabled: "yes" })).toBe(false)
+    expect(isValidSettings({ ...DEFAULT_SETTINGS, maintenance: 1 })).toBe(false)
     expect(isValidSettings({ ...DEFAULT_SETTINGS, diskBudget: -1 })).toBe(false)
     expect(isValidSettings({ ...DEFAULT_SETTINGS, diskBudget: 1.5 })).toBe(false)
     expect(isValidSettings({ ...DEFAULT_SETTINGS, retentionMaxSessions: MAX_SETTINGS_RETENTION_SESSIONS + 1 })).toBe(
@@ -93,63 +96,12 @@ describe("settings", () => {
     expect(settingsFromEnvelope({ settings: { ...DEFAULT_SETTINGS, enabled: false } }).enabled).toBe(false)
   })
 
-  test("distinguishes a complete stored object from partial legacy overrides", () => {
-    expect(hasSettingsShape(DEFAULT_SETTINGS)).toBe(true)
-    expect(hasSettingsShape({ ...DEFAULT_SETTINGS, diskBudget: -1 })).toBe(true)
-    expect(hasSettingsShape({ enabled: true, http: false })).toBe(false)
-    expect(hasSettingsShape(null)).toBe(false)
-    expect(hasSettingsShape([])).toBe(false)
-  })
-
-  test("strips status-only fields before a write", () => {
+  test("strips the computed retention policy before a write", () => {
     expect(
       pickSettings({
         ...DEFAULT_SETTINGS,
-        maintenance: true,
         retention: { maxTotalBytes: null, maxAgeDays: 30, maxSessions: null },
       } as never),
     ).toEqual(DEFAULT_SETTINGS)
-  })
-
-  test("migrates the old configuration options", () => {
-    expect(settingsFromOptions(undefined)).toEqual(DEFAULT_SETTINGS)
-    expect(
-      settingsFromOptions({
-        enabled: false,
-        http: true,
-        diskBudget: 1024,
-        retention: { maxAgeDays: 7, maxSessions: 50 },
-        directory: "~/logs",
-      }),
-    ).toEqual({
-      enabled: false,
-      http: true,
-      diskBudget: 1024,
-      retentionMaxAgeDays: 7,
-      retentionMaxSessions: 50,
-      directory: "~/logs",
-    })
-
-    expect(settingsFromOptions({ rotateBytes: 2048 }).diskBudget).toBe(2048)
-    expect(settingsFromOptions({ diskBudget: 1024, retention: { maxTotalBytes: 2048 } }).diskBudget).toBe(2048)
-    expect(settingsFromOptions({ retention: { maxAgeDays: 0, maxSessions: 0 } })).toMatchObject({
-      retentionMaxAgeDays: 0,
-      retentionMaxSessions: 0,
-    })
-  })
-
-  test("overlays the legacy v1 overrides on top of the configuration", () => {
-    expect(
-      settingsFromOptions(
-        { enabled: false, http: false, diskBudget: 1024 },
-        { enabled: true, http: true, diskBudget: false, retentionMaxAgeDays: 7 },
-      ),
-    ).toEqual({
-      ...DEFAULT_SETTINGS,
-      enabled: true,
-      http: true,
-      diskBudget: 0,
-      retentionMaxAgeDays: 7,
-    })
   })
 })

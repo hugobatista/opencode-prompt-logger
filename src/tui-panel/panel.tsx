@@ -361,7 +361,7 @@ export function LogView(props: {
 
   async function truncate(target: "current" | "all"): Promise<void> {
     if (status()?.settings.maintenance === false) {
-      toast("maintenance is disabled in the configuration", "warning")
+      toast("delete actions are disabled in the settings", "warning")
       return
     }
     if (target === "current" && props.sessionID === undefined) {
@@ -483,9 +483,15 @@ export function LogView(props: {
           value: "directory",
         },
         {
+          title: `Delete actions: ${settings.maintenance ? "allowed" : "read-only"}`,
+          description:
+            "Allow destructive actions from the viewer. This is a UI guardrail, not a security boundary.",
+          value: "maintenance",
+        },
+        {
           title: "Reset to defaults",
           description:
-            "Restore logging, HTTP capture, the disk budget, retention and the storage directory to their built-in defaults. Does not delete data.",
+            "Restore logging, HTTP capture, the disk budget, retention, the storage directory and delete actions to their built-in defaults. Does not delete data.",
           value: "reset",
         },
       ],
@@ -525,6 +531,10 @@ export function LogView(props: {
     }
     if (choice === "http") {
       await applySettings({ ...settings, http: !settings.http })
+      return
+    }
+    if (choice === "maintenance") {
+      await applySettings({ ...settings, maintenance: !settings.maintenance })
       return
     }
     if (choice === "reset") {
@@ -660,7 +670,7 @@ export function LogView(props: {
     for (const warning of current.store.warnings) warnings.push(warningLabel(warning))
     if (current.store.exists === false) warnings.push("the store does not exist yet")
     if (current.cache.error !== null) warnings.push(`cache: ${current.cache.error}`)
-    if (current.settings.maintenance === false) warnings.push("maintenance is disabled in the configuration")
+    if (current.settings.maintenance === false) warnings.push("delete actions are disabled in the settings")
     if (current.lastWriteError !== null) {
       warnings.push(`last write failed at ${current.lastWriteError.at}: ${current.lastWriteError.message}`)
     }

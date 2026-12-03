@@ -369,7 +369,7 @@ export function LogPanel(props: Props) {
 
   async function truncate(target: "current" | "all"): Promise<void> {
     if (status.latest?.settings.maintenance === false) {
-      notify("Prompt log", "maintenance is disabled in the configuration", "error")
+      notify("Prompt log", "delete actions are disabled in the settings", "error")
       return
     }
     const what = target === "current" ? "this session's log" : "all session logs"
@@ -462,7 +462,7 @@ export function LogPanel(props: Props) {
     for (const warning of current.store.warnings) list.push(warningLabel(warning))
     if (current.store.exists === false) list.push("the store does not exist yet")
     if (current.cache.error !== null) list.push(`cache: ${current.cache.error}`)
-    if (current.settings.maintenance === false) list.push("maintenance is disabled in the configuration")
+    if (current.settings.maintenance === false) list.push("delete actions are disabled in the settings")
     if (current.lastWriteError !== null) list.push(`last write failed: ${current.lastWriteError.message}`)
     return [...new Set(list)].map((warning) => displayText(warning, 800))
   })

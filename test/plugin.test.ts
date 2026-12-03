@@ -34,17 +34,18 @@ function readRecords(file: string): Array<Record<string, unknown>> {
 
 /** Minimal plugin context: records hooks, storage and RPC handlers. */
 async function createHarness(
-  options: Record<string, unknown>,
+  settings: Partial<Settings> = {},
   initialStorage?: Record<string, unknown>,
   sharedStorage?: Map<string, unknown>,
 ) {
   const hooks = new Map<string, Callback[]>()
   const handlers = new Map<string, Handler>()
   const storage = sharedStorage ?? new Map<string, unknown>(Object.entries(initialStorage ?? {}))
+  if (!storage.has("settings")) storage.set("settings", { ...DEFAULT_SETTINGS, ...settings })
   const emitted: unknown[][] = []
 
   const ctx = {
-    options,
+    options: {},
     location: { directory: ROOT },
     storage: {
       get: async (key: string) => storage.get(key),
@@ -333,55 +334,16 @@ describe("prompt-logger plugin", () => {
     await harness.cleanup()
   })
 
-  test("seeds storage from the configuration on the first run", async () => {
-    const store = storeOf("seed")
-    const harness = await createHarness({
-      directory: store,
-      enabled: false,
-      http: true,
-      diskBudget: 1024,
-      retention: { maxAgeDays: 7, maxSessions: 50 },
+  test("repairs an invalid stored settings object", async () => {
+    const store = storeOf("repair")
+    const harness = await createHarness(undefined, {
+      settings: { ...DEFAULT_SETTINGS, directory: store, enabled: "yes" },
     })
-    expect(harness.storage.get("settings")).toEqual({
-      ...DEFAULT_SETTINGS,
-      enabled: false,
-      http: true,
-      diskBudget: 1024,
-      retentionMaxAgeDays: 7,
-      retentionMaxSessions: 50,
-      directory: store,
-    })
-    await harness.cleanup()
-  })
+    expect(harness.storage.get("settings")).toEqual({ ...DEFAULT_SETTINGS, directory: store })
 
-  test("migrates the legacy v1 overrides once", async () => {
-    const store = storeOf("legacy")
-    const harness = await createHarness(
-      { directory: store, enabled: false },
-      { "settings.v1": { enabled: true, http: true } },
-    )
-    expect(harness.storage.get("settings")).toMatchObject({
-      enabled: true,
-      http: true,
-      directory: store,
-    })
-    expect(harness.storage.has("settings.v1")).toBe(false)
-    await harness.cleanup()
-  })
-
-  test("migrates a partial settings key written by an older build", async () => {
-    const store = storeOf("legacy-partial")
-    const harness = await createHarness(
-      { directory: store, enabled: false, http: false, diskBudget: 1024 },
-      { settings: { enabled: true, http: true, diskBudget: false } },
-    )
-    expect(harness.storage.get("settings")).toEqual({
-      ...DEFAULT_SETTINGS,
-      enabled: true,
-      http: true,
-      diskBudget: 0,
-      directory: store,
-    })
+    const status = (await harness.call("status")) as StatusResponse
+    expect(status.settings.enabled).toBe(true)
+    expect(status.store.path).toBe(store)
     await harness.cleanup()
   })
 
@@ -544,7 +506,7 @@ describe("prompt-logger plugin", () => {
     await harness.cleanup()
   })
 
-  test("refuses maintenance when the configuration disables it", async () => {
+  test("refuses delete actions when the settings disable them", async () => {
     const store = storeOf("read-only")
     const harness = await createHarness({ directory: store, maintenance: false })
     const result = (await harness.call("truncate", {

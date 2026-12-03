@@ -31,10 +31,8 @@ export type CacheView = {
   readonly error: string | null
 }
 
-/** Settings plus the computed retention policy and the server-only maintenance policy. */
+/** Settings plus the computed retention policy. */
 export type StatusSettings = Settings & {
-  /** Server policy from the configuration, not editable from the viewer. */
-  readonly maintenance: boolean
   /** Effective retention policy. `null` means unlimited. */
   readonly retention: {
     readonly maxTotalBytes: number | null
@@ -237,6 +235,7 @@ const settingsSchema = {
     retentionMaxAgeDays: { type: "number", minimum: 0, maximum: MAX_SETTINGS_RETENTION_DAYS },
     retentionMaxSessions: { type: "number", minimum: 0, maximum: MAX_SETTINGS_RETENTION_SESSIONS },
     directory: { type: "string", maxLength: MAX_SETTINGS_DIRECTORY },
+    maintenance: { type: "boolean" },
   },
   required: [
     "enabled",
@@ -245,6 +244,7 @@ const settingsSchema = {
     "retentionMaxAgeDays",
     "retentionMaxSessions",
     "directory",
+    "maintenance",
   ],
   additionalProperties: false,
 } as const
@@ -253,7 +253,6 @@ const statusSettingsSchema = {
   type: "object",
   properties: {
     ...settingsSchema.properties,
-    maintenance: { type: "boolean" },
     retention: {
       type: "object",
       properties: {
@@ -265,7 +264,7 @@ const statusSettingsSchema = {
       additionalProperties: false,
     },
   },
-  required: [...settingsSchema.required, "maintenance", "retention"],
+  required: [...settingsSchema.required, "retention"],
   additionalProperties: false,
 } as const
 

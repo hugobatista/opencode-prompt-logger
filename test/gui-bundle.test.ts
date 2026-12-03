@@ -255,6 +255,7 @@ if (existsSync(bundlePath)) {
             retentionMaxAgeDays: 30,
             retentionMaxSessions: 200,
             directory: "/tmp/opencode/prompt-logger",
+            maintenance: true,
           },
         },
       ])

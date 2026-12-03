@@ -37,8 +37,7 @@ describe("prompt log rpc client", () => {
     const result = await api.setSettings({
       ...DEFAULT_SETTINGS,
       enabled: false,
-      // Status-only fields must never reach the server.
-      maintenance: true,
+      // The computed retention policy must never reach the server.
       retention: { maxTotalBytes: null, maxAgeDays: 30, maxSessions: null },
     } as Settings)
 

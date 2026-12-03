@@ -39,13 +39,10 @@ import {
   type UpdateSessionScopeResponse,
 } from "./rpc"
 import {
-  LEGACY_SETTINGS_KEY,
   SETTINGS_KEY,
   defaultSettings,
-  hasSettingsShape,
   isValidSettings,
   sanitizeSettings,
-  settingsFromOptions,
   type Settings,
 } from "./settings"
 import {
@@ -105,43 +102,22 @@ function validSessionScopeInput(input: UpdateSessionScopeRequest): boolean {
 export default Plugin.define({
   id: "prompt-logger",
   async setup(ctx) {
-    const options = (ctx.options ?? {}) as Record<string, unknown>
-    if ("file" in options) {
-      console.warn("prompt-logger: the 'file' option is no longer supported; set 'directory' instead")
-    }
-    const maintenance = options.maintenance !== false
-
-    // The server storage is the single source of truth. The first run migrates
-    // the old `opencode.json(c)` options and the legacy partial overrides into a
-    // complete object; after that the configuration is never consulted for
-    // settings again.
+    // The server storage is the only source of truth. The configuration file
+    // registers the plugin; it does not carry settings.
     let initialSettings: Settings
     try {
       const stored = await ctx.storage.get(SETTINGS_KEY)
-      if (stored !== undefined && hasSettingsShape(stored)) {
-        initialSettings = sanitizeSettings(stored)
-        // A complete object supersedes the old partial key.
-        try {
-          await ctx.storage.remove(LEGACY_SETTINGS_KEY)
-        } catch {
-          // The old key is harmless; the complete object already wins.
-        }
-      } else {
-        const legacyV1 = await ctx.storage.get(LEGACY_SETTINGS_KEY)
-        // Older builds wrote partial overrides under `settings` too; the full
-        // object is only valid after this migration.
-        initialSettings = settingsFromOptions(options, stored !== undefined ? stored : legacyV1)
+      initialSettings = sanitizeSettings(stored)
+      if (stored === undefined || !isValidSettings(stored)) {
         try {
           await ctx.storage.set(SETTINGS_KEY, initialSettings)
-          if (legacyV1 !== undefined) await ctx.storage.remove(LEGACY_SETTINGS_KEY)
         } catch (error) {
           console.error(`prompt-logger: could not persist the initial settings: ${String(error)}`)
         }
       }
     } catch (error) {
-      // Keep the configured values even when storage is unavailable.
       console.error(`prompt-logger: could not read settings: ${String(error)}`)
-      initialSettings = settingsFromOptions(options)
+      initialSettings = sanitizeSettings(undefined)
     }
 
     const root = resolveLogDirectory(
@@ -155,8 +131,8 @@ export default Plugin.define({
         settings: async () => {
           const stored = await ctx.storage.get(SETTINGS_KEY)
           if (stored !== undefined) return stored
-          // If the first-run write failed, keep the values seeded from the
-          // configuration instead of falling back to the built-in defaults.
+          // If the first-run write failed, keep the defaults instead of
+          // dropping the runtime to an empty value.
           return initialSettings
         },
         scope: () => ctx.storage.get(SESSION_SCOPE_KEY),
@@ -289,7 +265,6 @@ export default Plugin.define({
             },
             settings: {
               ...settings,
-              maintenance,
               retention: {
                 maxTotalBytes: Number.isFinite(policy.maxTotalBytes) ? policy.maxTotalBytes : null,
                 maxAgeDays: policy.maxAgeDays,
@@ -342,7 +317,9 @@ export default Plugin.define({
         },
 
         truncate: async (input, context): Promise<TruncateResponse> => {
-          if (!maintenance) return context.error("forbidden", "maintenance is disabled", {}) as never
+          if (!runtime.settings.maintenance) {
+            return context.error("forbidden", "delete actions are disabled", {}) as never
+          }
           try {
             const request = input as TruncateRequest
             if (request.target === "current" && request.sessionID === undefined) {
@@ -386,7 +363,6 @@ export default Plugin.define({
           const next = defaultSettings()
           try {
             await ctx.storage.set(SETTINGS_KEY, next)
-            await ctx.storage.remove(LEGACY_SETTINGS_KEY)
             await ctx.storage.remove(SESSION_SCOPE_KEY)
           } catch (error) {
             console.error(`prompt-logger: could not reset settings: ${String(error)}`)

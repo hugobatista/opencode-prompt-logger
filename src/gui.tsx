@@ -24,7 +24,7 @@ import { errorMessage } from "./ui-support"
  * Desktop side of the plugin. The window has no filesystem access: every read
  * and every maintenance action goes through the server RPC. The panel is a
  * session side tab so a log can be inspected next to the session that produced
- * it; the settings page holds configuration, file health and maintenance.
+ * it; the settings page holds the stored settings, file health and maintenance.
  */
 export default Plugin.define({
   setup(ctx) {
