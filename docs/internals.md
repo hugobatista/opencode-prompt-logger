@@ -151,7 +151,11 @@ settings object; `setSettings` replaces it and emits `settingsChanged` with the
 new settings and scope. `updateSessionScope` takes one of
 `mode: "all" | "only"` or `action: "only" | "disarm" | "clear"` (the latter two
 need a `sessionID`); it returns the new scope and the stored settings, because
-selecting a session can turn logging on.
+selecting a session can turn logging on. When an arm turns the master switch on,
+a `sessionScopeRestore` storage key captures the previous scope. Disarming the
+last selected session then writes the master switch off first, restores that
+scope and drops the marker, so the arm is fully undone. An explicit settings or
+scope change removes the marker: a user decision is never reverted.
 
 ## Performance
 

@@ -59,10 +59,13 @@ The same server-side storage holds the **session scope**. By default every
 session is recorded. **Log only this session** (`Shift+L` in the TUI, the
 desktop switch, or `/prompt-log-only`) switches the scope to `only` and selects
 that session; **Clear selected** pauses logging without falling back to every
-session. Selecting a session while the master switch is off turns it on. The
-scope affects only future writes — the viewer still shows every session already
-on disk — and **Reset** clears it too. Like the settings, the scope is global and
-reaches running locations within about a second.
+session. Selecting a session while the master switch is off turns it on, and
+turning that session off again restores the previous state: the master switch
+goes back off and the scope that was active before the arm returns. An explicit
+master-switch or scope change cancels that restore. The scope affects only future
+writes — the viewer still shows every session already on disk — and **Reset**
+clears it too. Like the settings, the scope is global and reaches running
+locations within about a second.
 
 ![Prompt logger settings in OpenCode Desktop](screenshot-desktop-settings.png)
 

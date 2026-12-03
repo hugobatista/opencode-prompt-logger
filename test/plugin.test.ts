@@ -13,6 +13,7 @@ import {
   type StatusResponse,
 } from "../src/rpc"
 import { invalidateV2, v2SessionDir } from "../src/log/v2"
+import { SESSION_SCOPE_RESTORE_KEY } from "../src/session-scope"
 
 type Event = Record<string, unknown>
 type Callback = (event: Event) => Promise<void> | void
@@ -607,13 +608,145 @@ describe("prompt-logger plugin", () => {
     const disarmed = (await harness.call("updateSessionScope", {
       action: "disarm",
       sessionID: "ses_1",
-    })) as { sessionScope: { mode: string; sessions: string[]; max: number } }
+    })) as {
+      sessionScope: { mode: string; sessions: string[]; max: number }
+      settings: { enabled: boolean }
+    }
     expect(disarmed.sessionScope).toEqual({ mode: "only", sessions: [], max: 50 })
+    expect(disarmed.settings.enabled).toBe(true)
 
     await harness.run("context", contextEvent("ses_1"))
     await harness.run("context", contextEvent("ses_2"))
     expect((await waitList(harness)).entries).toHaveLength(0)
     await harness.cleanup()
+  })
+
+  test("disarming a session that turned logging on restores the previous off state", async () => {
+    const store = storeOf("scope-restore-off")
+    const harness = await createHarness({ directory: store, enabled: false })
+
+    await harness.call("updateSessionScope", { action: "only", sessionID: "ses_1" })
+    expect(harness.storage.get(SESSION_SCOPE_RESTORE_KEY)).toEqual({ mode: "all", sessions: [] })
+
+    const disarmed = (await harness.call("updateSessionScope", {
+      action: "disarm",
+      sessionID: "ses_1",
+    })) as {
+      sessionScope: { mode: string; sessions: string[]; max: number }
+      settings: { enabled: boolean }
+    }
+    expect(disarmed.sessionScope).toEqual({ mode: "all", sessions: [], max: 50 })
+    expect(disarmed.settings.enabled).toBe(false)
+    expect(harness.storage.get("sessionScope")).toEqual({ mode: "all", sessions: [] })
+    expect(harness.storage.get("settings")).toMatchObject({ enabled: false, directory: store })
+    expect(harness.storage.has(SESSION_SCOPE_RESTORE_KEY)).toBe(false)
+
+    await harness.run("context", contextEvent("ses_1"))
+    await harness.run("context", contextEvent("ses_2"))
+    expect((await waitList(harness)).entries).toHaveLength(0)
+    await harness.cleanup()
+  })
+
+  test("restores the limited scope that was active before the arm", async () => {
+    const store = storeOf("scope-restore-limited")
+    const harness = await createHarness(
+      { directory: store, enabled: false },
+      { sessionScope: { mode: "only", sessions: ["ses_2"] } },
+    )
+
+    await harness.call("updateSessionScope", { action: "only", sessionID: "ses_1" })
+    expect(harness.storage.get(SESSION_SCOPE_RESTORE_KEY)).toEqual({ mode: "only", sessions: ["ses_2"] })
+
+    const disarmed = (await harness.call("updateSessionScope", {
+      action: "disarm",
+      sessionID: "ses_1",
+    })) as {
+      sessionScope: { mode: string; sessions: string[]; max: number }
+      settings: { enabled: boolean }
+    }
+    expect(disarmed.sessionScope).toEqual({ mode: "only", sessions: ["ses_2"], max: 50 })
+    expect(disarmed.settings.enabled).toBe(false)
+    await harness.cleanup()
+  })
+
+  test("disarming one of several selected sessions keeps logging on", async () => {
+    const store = storeOf("scope-disarm-many")
+    const harness = await createHarness(
+      { directory: store, enabled: true },
+      {
+        sessionScope: { mode: "only", sessions: ["ses_1", "ses_2"] },
+        [SESSION_SCOPE_RESTORE_KEY]: { mode: "all", sessions: [] },
+      },
+    )
+
+    const disarmed = (await harness.call("updateSessionScope", {
+      action: "disarm",
+      sessionID: "ses_1",
+    })) as {
+      sessionScope: { mode: string; sessions: string[]; max: number }
+      settings: { enabled: boolean }
+    }
+    expect(disarmed.sessionScope).toEqual({ mode: "only", sessions: ["ses_2"], max: 50 })
+    expect(disarmed.settings.enabled).toBe(true)
+    // The marker stays so disarming the last session can still undo the arm.
+    expect(harness.storage.get(SESSION_SCOPE_RESTORE_KEY)).toEqual({ mode: "all", sessions: [] })
+    await harness.cleanup()
+  })
+
+  test("an explicit master-switch change cancels the restore", async () => {
+    const store = storeOf("scope-restore-settings")
+    const harness = await createHarness({ directory: store, enabled: false })
+
+    await harness.call("updateSessionScope", { action: "only", sessionID: "ses_1" })
+    await setSettings(harness, { enabled: false })
+    expect(harness.storage.has(SESSION_SCOPE_RESTORE_KEY)).toBe(false)
+
+    const disarmed = (await harness.call("updateSessionScope", {
+      action: "disarm",
+      sessionID: "ses_1",
+    })) as {
+      sessionScope: { mode: string; sessions: string[]; max: number }
+      settings: { enabled: boolean }
+    }
+    expect(disarmed.sessionScope).toEqual({ mode: "only", sessions: [], max: 50 })
+    expect(disarmed.settings.enabled).toBe(false)
+    await harness.cleanup()
+  })
+
+  test("an explicit scope transition cancels the restore", async () => {
+    const store = storeOf("scope-restore-transition")
+    const harness = await createHarness({ directory: store, enabled: false })
+
+    await harness.call("updateSessionScope", { action: "only", sessionID: "ses_1" })
+    await harness.call("updateSessionScope", { action: "clear" })
+    expect(harness.storage.has(SESSION_SCOPE_RESTORE_KEY)).toBe(false)
+
+    const status = (await harness.call("status")) as StatusResponse
+    expect(status.settings.enabled).toBe(true)
+    expect(status.sessionScope).toEqual({ mode: "only", sessions: [], max: 50 })
+    await harness.cleanup()
+  })
+
+  test("a disarm in another location restores the auto-enabled off state", async () => {
+    const store = storeOf("scope-restore-cross-location")
+    const storage = new Map<string, unknown>()
+    const first = await createHarness({ directory: store, enabled: false }, undefined, storage)
+    const second = await createHarness({ directory: store, enabled: false }, undefined, storage)
+
+    await first.call("updateSessionScope", { action: "only", sessionID: "ses_1" })
+    const disarmed = (await second.call("updateSessionScope", {
+      action: "disarm",
+      sessionID: "ses_1",
+    })) as {
+      sessionScope: { mode: string; sessions: string[]; max: number }
+      settings: { enabled: boolean }
+    }
+    expect(disarmed.sessionScope).toEqual({ mode: "all", sessions: [], max: 50 })
+    expect(disarmed.settings.enabled).toBe(false)
+    expect(storage.get("settings")).toMatchObject({ enabled: false, directory: store })
+
+    await second.cleanup()
+    await first.cleanup()
   })
 
   test("resumes all sessions, clears the selection and resets the scope", async () => {

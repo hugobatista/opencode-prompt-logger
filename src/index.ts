@@ -47,9 +47,13 @@ import {
 } from "./settings"
 import {
   SESSION_SCOPE_KEY,
+  SESSION_SCOPE_RESTORE_KEY,
   changeSessionScope,
   emptySessionScope,
+  parseScopeRestore,
+  serializeSessionScope,
   sessionAllowed,
+  type SessionScope,
 } from "./session-scope"
 import { createRuntimeState } from "./runtime-state"
 
@@ -235,6 +239,96 @@ export default Plugin.define({
     const pruneTimer = setInterval(() => void prune(), 60 * 60 * 1000)
     ;(pruneTimer as { unref?: () => void }).unref?.()
 
+    const scopeRestoreLabel = "the session scope restore marker"
+
+    /** Persist one storage value; the RPC message is stable for every caller. */
+    const persist = async (
+      key: string,
+      value: Parameters<typeof ctx.storage.set>[1],
+      label: string,
+    ): Promise<string | null> => {
+      try {
+        await ctx.storage.set(key, value)
+        return null
+      } catch (error) {
+        console.error(`prompt-logger: could not persist ${label}: ${String(error)}`)
+        return `could not persist ${label}`
+      }
+    }
+
+    const clearStored = async (key: string, label: string): Promise<string | null> => {
+      try {
+        await ctx.storage.remove(key)
+        return null
+      } catch (error) {
+        console.error(`prompt-logger: could not clear ${label}: ${String(error)}`)
+        return `could not clear ${label}`
+      }
+    }
+
+    const readScopeRestore = async (): Promise<SessionScope | undefined> => {
+      try {
+        return parseScopeRestore(await ctx.storage.get(SESSION_SCOPE_RESTORE_KEY))
+      } catch (error) {
+        console.error(`prompt-logger: could not read ${scopeRestoreLabel}: ${String(error)}`)
+        return undefined
+      }
+    }
+
+    /**
+     * Undo an arm that turned logging on. The master switch goes off before the
+     * scope widens: a failure must never leave logging on with every session
+     * allowed.
+     */
+    const restoreScopeState = async (restore: SessionScope): Promise<string | null> => {
+      const nextSettings = { ...runtime.settings, enabled: false }
+      const settingsFailure = await persist(SETTINGS_KEY, nextSettings, "settings")
+      if (settingsFailure !== null) return settingsFailure
+      runtime.applySettings(nextSettings)
+      const scopeFailure = await persist(SESSION_SCOPE_KEY, serializeSessionScope(restore), "the session scope")
+      if (scopeFailure !== null) return scopeFailure
+      runtime.applyScope(restore)
+      // A stale marker only repeats this same restore, so this is best-effort.
+      await clearStored(SESSION_SCOPE_RESTORE_KEY, scopeRestoreLabel)
+      return null
+    }
+
+    /**
+     * Apply a scope transition. An explicit transition drops the restore
+     * marker; an arm that turns logging on writes it before enabling, so a
+     * later disarm can undo the whole arm.
+     */
+    const advanceScopeState = async (
+      request: UpdateSessionScopeRequest,
+      previousScope: SessionScope,
+      next: SessionScope,
+      wasEnabled: boolean,
+    ): Promise<string | null> => {
+      if (request.action !== "only" && request.action !== "disarm") {
+        const clearFailure = await clearStored(SESSION_SCOPE_RESTORE_KEY, scopeRestoreLabel)
+        if (clearFailure !== null) return clearFailure
+      }
+      const armEnables = request.action === "only" && !wasEnabled
+      if (armEnables) {
+        const markerFailure = await persist(
+          SESSION_SCOPE_RESTORE_KEY,
+          serializeSessionScope(previousScope),
+          scopeRestoreLabel,
+        )
+        if (markerFailure !== null) return markerFailure
+      }
+      const scopeFailure = await persist(SESSION_SCOPE_KEY, serializeSessionScope(next), "the session scope")
+      if (scopeFailure !== null) return scopeFailure
+      runtime.applyScope(next)
+      if (armEnables) {
+        const nextSettings = { ...runtime.settings, enabled: true }
+        const settingsFailure = await persist(SETTINGS_KEY, nextSettings, "settings")
+        if (settingsFailure !== null) return settingsFailure
+        runtime.applySettings(nextSettings)
+      }
+      return null
+    }
+
     const registration = await ctx.rpc
       .register(PromptLogger, {
         status: async (): Promise<StatusResponse> => {
@@ -346,13 +440,16 @@ export default Plugin.define({
           // Another location may have changed the master switch since this
           // location last read it; use the current value for the prune decision.
           await runtime.refresh(true)
-          try {
-            await ctx.storage.set(SETTINGS_KEY, next)
-          } catch (error) {
-            console.error(`prompt-logger: could not persist settings: ${String(error)}`)
-            return context.error("io", "could not persist settings", {}) as never
-          }
           const wasEnabled = runtime.settings.enabled
+          // An explicit master-switch change is the user's decision: a later
+          // disarm must not undo it. Clear the marker before writing settings,
+          // so a failed removal leaves both the storage and the marker intact.
+          if (next.enabled !== wasEnabled) {
+            const clearFailure = await clearStored(SESSION_SCOPE_RESTORE_KEY, scopeRestoreLabel)
+            if (clearFailure !== null) return context.error("io", clearFailure, {}) as never
+          }
+          const persistFailure = await persist(SETTINGS_KEY, next, "settings")
+          if (persistFailure !== null) return context.error("io", persistFailure, {}) as never
           runtime.applySettings(next)
           if (!wasEnabled && next.enabled) void prune()
           await emitSettings()
@@ -364,6 +461,7 @@ export default Plugin.define({
           try {
             await ctx.storage.set(SETTINGS_KEY, next)
             await ctx.storage.remove(SESSION_SCOPE_KEY)
+            await ctx.storage.remove(SESSION_SCOPE_RESTORE_KEY)
           } catch (error) {
             console.error(`prompt-logger: could not reset settings: ${String(error)}`)
             return context.error("io", "could not reset settings", {}) as never
@@ -384,29 +482,23 @@ export default Plugin.define({
           // The scope and the master switch may have been changed elsewhere;
           // compute the transition from the current state, not a stale copy.
           await runtime.refresh(true)
-          const next = changeSessionScope(runtime.scope, request)
-
-          // Persist the limited scope before enabling logging: if the settings
-          // write fails, logging stays off instead of falling back to all.
-          try {
-            await ctx.storage.set(SESSION_SCOPE_KEY, { mode: next.mode, sessions: next.sessions })
-          } catch (error) {
-            console.error(`prompt-logger: could not persist the session scope: ${String(error)}`)
-            return context.error("io", "could not persist the session scope", {}) as never
-          }
-          runtime.applyScope(next)
-
+          const previousScope = runtime.scope
           const wasEnabled = runtime.settings.enabled
-          if (request.action === "only" && !runtime.settings.enabled) {
-            const nextSettings = { ...runtime.settings, enabled: true }
-            try {
-              await ctx.storage.set(SETTINGS_KEY, nextSettings)
-            } catch (error) {
-              console.error(`prompt-logger: could not persist settings: ${String(error)}`)
-              return context.error("io", "could not persist settings", {}) as never
-            }
-            runtime.applySettings(nextSettings)
-          }
+          const next = changeSessionScope(previousScope, request)
+
+          // Only the disarm that empties the selection can undo an arm. The
+          // marker implies the master switch was off before that arm; a disarm
+          // with logging already on keeps the documented pause instead.
+          const restore =
+            request.action === "disarm" && next.mode === "only" && next.sessions.length === 0
+              ? await readScopeRestore()
+              : undefined
+          const failure =
+            restore !== undefined
+              ? await restoreScopeState(restore)
+              : await advanceScopeState(request, previousScope, next, wasEnabled)
+          if (failure !== null) return context.error("io", failure, {}) as never
+
           if (!wasEnabled && runtime.settings.enabled) void prune()
           await emitSettings()
           return { sessionScope: runtime.scope, settings: runtime.settings }

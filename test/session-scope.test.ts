@@ -7,9 +7,11 @@ import {
   emptySessionScope,
   isSelected,
   onlySession,
+  parseScopeRestore,
   parseSessionScope,
   removeSession,
   scopeLabel,
+  serializeSessionScope,
   sessionAllowed,
 } from "../src/session-scope"
 
@@ -48,6 +50,25 @@ describe("session scope", () => {
     expect(stored.sessions).toHaveLength(MAX_SESSION_SCOPE)
     expect(stored.sessions[0]).toBe("ses_0")
     expect(stored.sessions.at(-1)).toBe(`ses_${MAX_SESSION_SCOPE - 1}`)
+  })
+
+  test("stores and restores the scope captured before an arm", () => {
+    const all = emptySessionScope()
+    const only = onlySession(all, "ses_1")
+
+    expect(serializeSessionScope(only)).toEqual({ mode: "only", sessions: ["ses_1"] })
+    expect(parseScopeRestore({ mode: "only", sessions: ["ses_1"] })).toEqual(only)
+    expect(parseScopeRestore({ mode: "all", sessions: [] })).toEqual(all)
+  })
+
+  test("ignores a missing or malformed restore marker", () => {
+    expect(parseScopeRestore(undefined)).toBeUndefined()
+    expect(parseScopeRestore(null)).toBeUndefined()
+    expect(parseScopeRestore("x")).toBeUndefined()
+    expect(parseScopeRestore([])).toBeUndefined()
+    expect(parseScopeRestore({})).toBeUndefined()
+    expect(parseScopeRestore({ mode: "nonsense", sessions: [] })).toBeUndefined()
+    expect(parseScopeRestore({ mode: "only", sessions: "ses_1" })).toBeUndefined()
   })
 
   test("separates what is written from what is selected", () => {

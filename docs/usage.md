@@ -32,7 +32,7 @@ session, the palette command does not.
 | `t`       | Cycle all / assembled / with-body requests                  |
 | `f`       | Search prompt content and metadata                          |
 | `l`       | Toggle live updates                                         |
-| `Shift+L` | Log only this session (press again to pause it)             |
+| `Shift+L` | Log only this session (press again to stop it)             |
 | `x`       | Delete this session's log (confirmed)                       |
 | `X`       | Delete every session's log (confirmed)                      |
 | `c`       | Settings, reset to defaults, session scope                  |

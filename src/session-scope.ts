@@ -34,6 +34,14 @@ export type SessionScopeChange = {
 /** Runtime key. The settings key is "settings"; this is the same kind of state. */
 export const SESSION_SCOPE_KEY = "sessionScope"
 
+/**
+ * Internal marker written when "Log only this session" turns the master switch
+ * on. While it exists, disarming the last selected session restores the scope
+ * it captured and turns logging back off instead of leaving the master switch
+ * on with a paused scope.
+ */
+export const SESSION_SCOPE_RESTORE_KEY = "sessionScopeRestore"
+
 /** A bounded allowlist keeps stale session IDs from accumulating forever. */
 export const MAX_SESSION_SCOPE = 50
 
@@ -68,6 +76,24 @@ export function parseSessionScope(value: unknown): SessionScope {
     sessions,
     max: MAX_SESSION_SCOPE,
   }
+}
+
+/** The stored form of a scope. `max` is derived on read, so it is not persisted. */
+export function serializeSessionScope(scope: SessionScope): { mode: SessionMode; sessions: string[] } {
+  return { mode: scope.mode, sessions: [...scope.sessions] }
+}
+
+/**
+ * Read the restore marker defensively. A missing or corrupted marker is
+ * treated as absent: restoring the wrong state is worse than leaving the
+ * current one.
+ */
+export function parseScopeRestore(value: unknown): SessionScope | undefined {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return undefined
+  const record = value as Record<string, unknown>
+  if (record.mode !== "all" && record.mode !== "only") return undefined
+  if (!Array.isArray(record.sessions)) return undefined
+  return parseSessionScope(record)
 }
 
 /**
