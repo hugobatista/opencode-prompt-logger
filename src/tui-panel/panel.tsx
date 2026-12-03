@@ -6,8 +6,10 @@ import type { LogSummary } from "../log/types"
 import { MAX_FULL_RECORD_BYTES } from "../log/limits"
 import { promptLogApi } from "../rpc-client"
 import { errorMessage, warningLabel } from "../ui-support"
-import { CONTRACT_VERSION, type ListResponse, type StatusResponse } from "../rpc"
+import { CONTRACT_VERSION, type ListResponse, type StatusResponse, type UpdateSessionScopeResponse } from "../rpc"
 import type { SettingsOverrides } from "../settings"
+import { isSelected, scopeLabel } from "../session-scope"
+import { toggleSessionArmed } from "../session-scope-client"
 import { detailLinesForSections } from "../detail-lines"
 import { DetailPane, type Detail, type DetailData } from "./detail"
 import {
@@ -391,6 +393,25 @@ export function LogView(props: {
     }
   }
 
+  async function applySessionScope(run: () => Promise<UpdateSessionScopeResponse>): Promise<void> {
+    try {
+      const result = await run()
+      toast(`logging: ${scopeLabel(result.sessionScope, result.effective.enabled, props.sessionID)}`, "success")
+      await refreshStatus()
+    } catch (cause) {
+      toast(errorMessage(cause), "warning")
+    }
+  }
+
+  async function toggleSessionScope(): Promise<void> {
+    const sessionID = props.sessionID
+    if (sessionID === undefined) {
+      toast("open a session to log only that session", "info")
+      return
+    }
+    await applySessionScope(() => toggleSessionArmed(api(), sessionID))
+  }
+
   async function settingsDialog(): Promise<void> {
     const current = status()
     if (current === undefined) {
@@ -406,6 +427,17 @@ export function LogView(props: {
           description:
             "Record one assembled request per model call: system prompt, messages, agent, model and tools. Off writes nothing and keeps the viewer available.",
           value: "enabled",
+        },
+        {
+          title:
+            props.sessionID === undefined
+              ? `Session scope: ${scopeLabel(current.sessionScope, current.settings.enabled.value)}`
+              : `Log only this session: ${isSelected(current.sessionScope, props.sessionID) ? "on" : "off"}`,
+          description:
+            props.sessionID === undefined
+              ? "All sessions are recorded by default. Select a session from its prompt log panel to record only that session. Clearing the selection pauses logging instead of recording everything."
+              : "Record only this session from now on and pause the others. Turning it off pauses this session; it does not fall back to logging every session.",
+          value: "sessionScope",
         },
         {
           title: `HTTP bodies: ${current.settings.http.value ? "on" : "off"} (${origin(current.settings.http)})`,
@@ -458,6 +490,33 @@ export function LogView(props: {
 
     if (choice === "enabled") {
       await applySettings({ enabled: !current.settings.enabled.value })
+      return
+    }
+    if (choice === "sessionScope") {
+      if (props.sessionID !== undefined) {
+        await toggleSessionScope()
+        return
+      }
+      const next = await props.ctx.ui.dialog.select<string>({
+        title: "Session scope",
+        current: current.sessionScope?.mode,
+        options: [
+          {
+            title: "Log all sessions",
+            description:
+              "Record every session again, subject to the master switch. The selected list is cleared; use a session panel to select one again.",
+            value: "all",
+          },
+          {
+            title: "Clear selected sessions (pause)",
+            description:
+              "Keep the scope limited but select nothing: no session is recorded until one is selected again. It does not delete data.",
+            value: "clear",
+          },
+        ],
+      })
+      if (next === "all") await applySessionScope(() => api().updateSessionScope({ mode: "all" }))
+      if (next === "clear") await applySessionScope(() => api().updateSessionScope({ action: "clear" }))
       return
     }
     if (choice === "http") {
@@ -564,12 +623,12 @@ export function LogView(props: {
         ? "waiting for the prompt logger rpc…"
         : `size ${formatBytes(current.store.bytes)} · ${current.cache.requests} requests`,
       settings === undefined
-        ? `scope ${scope()} · type ${type()} · live ${live() ? "on" : "off"}`
-        : `scope ${scope()} · type ${type()} · live ${live() ? "on" : "off"}${
+        ? `show ${scope()} · type ${type()} · live ${live() ? "on" : "off"}`
+        : `show ${scope()} · type ${type()} · live ${live() ? "on" : "off"}${
             filter() === "" ? "" : ` · search “${filter()}”`
-          } · logging ${settings.enabled.value ? "on" : "off"} (${settings.enabled.origin}) · http ${
-            settings.http.value ? "on" : "off"
-          } · budget ${budgetLabel(settings.diskBudget.value)}`,
+          } · logging ${scopeLabel(current?.sessionScope, settings.enabled.value, props.sessionID)} (${
+            settings.enabled.origin
+          }) · http ${settings.http.value ? "on" : "off"} · budget ${budgetLabel(settings.diskBudget.value)}`,
     ]
     return lines.map((line) => displayText(line, 800))
   })
@@ -591,16 +650,41 @@ export function LogView(props: {
     return [...new Set(warnings)].map((warning) => displayText(warning, 800))
   })
 
+  const emptyLines = createMemo(() => {
+    const current = status()
+    if (current?.settings.enabled.value === false) {
+      return "logging is off; enable it from the settings (c)"
+    }
+    const sessionScope = current?.sessionScope
+    if (sessionScope?.mode === "only" && sessionScope.sessions.length === 0) {
+      return "logging is paused; press c to log all sessions again"
+    }
+    if (sessionScope?.mode === "only") {
+      if (props.sessionID !== undefined && !isSelected(sessionScope, props.sessionID)) {
+        return `logging is limited to ${sessionScope.sessions.length} selected session${
+          sessionScope.sessions.length === 1 ? "" : "s"
+        }; press shift+l to record this session`
+      }
+      if (props.sessionID === undefined) {
+        return `logging is limited to ${sessionScope.sessions.length} selected session${
+          sessionScope.sessions.length === 1 ? "" : "s"
+        }`
+      }
+    }
+    return "no entries yet; the store fills as requests are logged"
+  })
+
   const listFooter = createMemo(() => {
     if (!help()) return "j/k move · enter open · n more · ? help · esc close"
-    return "j/k move · g/G first/last · enter open · n more · a scope · t type · f search · l live · x delete session · R refresh · c settings · esc close"
+    return "j/k move · g/G first/last · enter open · n more · a show · t type · f search · l live · shift+l only this session · x delete session · R refresh · c settings · esc close"
   })
 
   const helpLines = createMemo(() => [
     "j/k or arrows move the cursor; g/G jump to the ends.",
     "Enter opens the assembled prompt, the messages and the raw HTTP body.",
     "n loads older entries; the viewer keeps at most 200 in memory.",
-    "a shows all sessions; t cycles the request type.",
+    "a changes what the viewer shows: this session or all sessions; t cycles the request type.",
+    "shift+l records only this session and pauses the others. Turning it off pauses this session instead of logging every session.",
     "f searches prompt content: system prompt, messages, HTTP bodies and metadata.",
     "In a request, e expands or collapses the truncated sections and j/k scrolls.",
     "shift+e loads the complete request when the preview read budget was hit.",
@@ -651,6 +735,7 @@ export function LogView(props: {
         command("prompt-logger.type", "Cycle record type", "t", cycleType),
         command("prompt-logger.filter", "Filter entries", "f", () => void filterDialog()),
         command("prompt-logger.live", "Toggle live updates", "l", toggleLive),
+        command("prompt-logger.only", "Log only this session", "shift+l", () => void toggleSessionScope()),
         command("prompt-logger.refresh", "Refresh", "shift+r", refreshAll),
         command("prompt-logger.truncate", "Delete this session's log", "x", () => void truncate("current")),
         command("prompt-logger.truncate.all", "Delete every session log", "shift+x", () => void truncate("all")),
@@ -751,11 +836,7 @@ export function LogView(props: {
               }}
             </For>
             <Show when={entries().length === 0}>
-              <text fg={color("muted")}>
-                {status()?.settings.enabled.value === false
-                  ? "logging is off; enable it from the settings (c)"
-                  : "no entries yet; the store fills as requests are logged"}
-              </text>
+              <text fg={color("muted")}>{emptyLines()}</text>
             </Show>
             <Show when={loading()}>
               <text fg={color("muted")}>loading…</text>

@@ -7,6 +7,7 @@ import { CONTRACT_VERSION, type ListResponse } from "../rpc"
 import { promptLogApi } from "../rpc-client"
 import { SectionList } from "./section"
 import { errorMessage, warningLabel } from "../ui-support"
+import { isSelected, scopeLabel } from "../session-scope"
 import {
   PREVIEW_LIMIT,
   displayText,
@@ -423,6 +424,27 @@ export function LogPanel(props: Props) {
     ctx.layout.settings("prompt-logger")
   }
 
+  async function setSessionLogging(checked: boolean): Promise<void> {
+    setBusy(true)
+    try {
+      const result = await api().updateSessionScope(
+        checked
+          ? { action: "only", sessionID: props.session.id }
+          : { action: "disarm", sessionID: props.session.id },
+      )
+      notify(
+        "Prompt log",
+        `logging: ${scopeLabel(result.sessionScope, result.effective.enabled, props.session.id)}`,
+        "success",
+      )
+      setTick((value) => value + 1)
+    } catch (cause) {
+      notify("Prompt log", errorMessage(cause), "error")
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const warnings = createMemo(() => {
     const current = status.latest
     if (current === undefined) return []
@@ -441,10 +463,38 @@ export function LogPanel(props: Props) {
   const subtitle = createMemo(() => {
     const current = status.latest
     if (current === undefined) return "waiting for the prompt logger rpc…"
+    const logging =
+      current.settings.enabled.value === false
+        ? " · logging off"
+        : current.sessionScope !== undefined && current.sessionScope.mode === "only"
+          ? ` · logging ${scopeLabel(current.sessionScope, true, props.session.id)}`
+          : ""
     return `${displayText(current.store.path, 500)} · ${formatBytes(current.store.bytes)} · ${current.cache.requests} requests${
       searchMode() ? ` · search “${displayText(filter(), 120)}”` : ""
-    }`
+    }${logging}`
   })
+
+  /**
+   * The empty state has to explain why nothing is listed: the master switch,
+   * a paused selection, or a selection that excludes this session. The plain
+   * "no requests match" is misleading in all three cases.
+   */
+  function loggingHint(): string | undefined {
+    const current = status.latest
+    if (current === undefined) return undefined
+    if (current.settings.enabled.value === false) {
+      return "Logging is off. Enable it in Settings, then send a prompt."
+    }
+    const scope = current.sessionScope
+    if (scope === undefined || scope.mode === "all") return undefined
+    if (scope.sessions.length === 0) {
+      return "Logging is paused. Open Settings and log all sessions to resume."
+    }
+    if (!isSelected(scope, props.session.id)) {
+      return "Logging is limited to other sessions. Turn on “Log only this session” to record this one."
+    }
+    return undefined
+  }
 
   const detailSections = createMemo(() => {
     const latest = currentDetail()
@@ -491,7 +541,7 @@ export function LogPanel(props: Props) {
               </div>
               <div data-slot="pl-controls">
                 <ctx.ui.Select
-                  label="Scope"
+                  label="Show"
                   value={scope()}
                   options={[
                     { value: "session", label: "This session" },
@@ -516,6 +566,12 @@ export function LogPanel(props: Props) {
                   onInput={onFilterInput}
                 />
                 <ctx.ui.Switch label="Live" checked={live()} onChange={setLive} />
+                <ctx.ui.Switch
+                  label="Log only this session"
+                  checked={isSelected(status.latest?.sessionScope, props.session.id)}
+                  disabled={busy() || status.latest === undefined}
+                  onChange={(checked) => void setSessionLogging(checked)}
+                />
                 <ctx.ui.Button size="small" variant="ghost" onClick={refresh}>
                   Refresh
                 </ctx.ui.Button>
@@ -548,9 +604,7 @@ export function LogPanel(props: Props) {
                 <div data-slot="pl-empty">
                   {searchMode()
                     ? `No content matched “${displayText(filter(), 200)}” in the system prompt, messages or HTTP bodies.`
-                    : status.latest?.settings.enabled.value === false
-                      ? "Logging is off. Enable it in Settings, then send a prompt."
-                      : "No requests match. The store fills as requests are logged."}
+                    : (loggingHint() ?? "No requests match. The store fills as requests are logged.")}
                 </div>
               </Show>
               <div data-slot="pl-rows">

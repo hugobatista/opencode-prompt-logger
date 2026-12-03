@@ -2,6 +2,10 @@
 import { Plugin } from "@opencode/plugin/tui"
 import type { Context } from "@opencode/plugin/tui/context"
 import { LogView } from "./tui-panel/panel"
+import { promptLogApi } from "./rpc-client"
+import { scopeLabel } from "./session-scope"
+import { toggleSessionArmed } from "./session-scope-client"
+import { errorMessage } from "./ui-support"
 import { PANEL_NAME } from "./view-model"
 
 const PAGE_NAME = "prompt-logger"
@@ -81,6 +85,34 @@ export default Plugin.define({
             palette: true,
             run: () => {
               ctx.ui.router.navigate({ type: "plugin", name: PAGE_NAME, data: { settings: true } })
+            },
+          },
+          {
+            id: "prompt-logger.only",
+            title: "Log only this session",
+            description: "Record model requests for the current session and pause the others",
+            group: "Prompt logger",
+            bind: false,
+            palette: true,
+            slash: { name: "prompt-log-only" },
+            run: async () => {
+              const route = ctx.ui.router.current()
+              if (route.type !== "session") {
+                ctx.ui.toast.show({ message: "open a session to log only that session", variant: "info" })
+                return
+              }
+              try {
+                const result = await toggleSessionArmed(
+                  promptLogApi(ctx.client, ctx.location),
+                  route.sessionID,
+                )
+                ctx.ui.toast.show({
+                  message: `logging: ${scopeLabel(result.sessionScope, result.effective.enabled, route.sessionID)}`,
+                  variant: "success",
+                })
+              } catch (cause) {
+                ctx.ui.toast.show({ message: errorMessage(cause), variant: "warning" })
+              }
             },
           },
         ],

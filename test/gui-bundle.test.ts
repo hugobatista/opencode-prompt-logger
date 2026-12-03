@@ -92,7 +92,7 @@ if (existsSync(bundlePath)) {
         toast: { show: () => {} },
       }
       plugin?.setup?.(ctx)
-      expect(contributions).toHaveLength(7)
+      expect(contributions).toHaveLength(8)
 
       const items = contributions.map((entry) =>
         typeof entry.item === "function" ? (entry.item as () => Record<string, unknown>)() : (entry.item as Record<string, unknown>),
@@ -106,6 +106,7 @@ if (existsSync(bundlePath)) {
 
       expect(items.some((item) => item.menu === "session.panel")).toBe(true)
       expect(items.some((item) => item.slash !== undefined && (item.slash as { name?: string }).name === "prompt-log")).toBe(true)
+      expect(items.some((item) => item.slash !== undefined && (item.slash as { name?: string }).name === "prompt-log-only")).toBe(true)
       expect(items.some((item) => item.id === "settings" && item.run !== undefined)).toBe(true)
       expect(items.some((item) => item.at === "session.header" && typeof item.render === "function")).toBe(true)
       const settings = items.find((item) => item.id === "prompt-logger") as

@@ -12,6 +12,8 @@ import {
   type SearchResponse,
   type StatusResponse,
   type TruncateResponse,
+  type UpdateSessionScopeRequest,
+  type UpdateSessionScopeResponse,
   type UpdateSettingsRequest,
   type UpdateSettingsResponse,
 } from "./rpc"
@@ -74,6 +76,18 @@ export function promptLogApi(client: OpenCodeClient, location?: RpcLocation) {
 
     resetSettings(): Promise<ResetSettingsResponse> {
       return rpc.resetSettings({}, options()) as Promise<ResetSettingsResponse>
+    },
+
+    updateSessionScope(input: UpdateSessionScopeRequest): Promise<UpdateSessionScopeResponse> {
+      const sessionID = boundedString(input.sessionID, 200)
+      return rpc.updateSessionScope(
+        {
+          ...(input.mode === undefined ? {} : { mode: input.mode }),
+          ...(input.action === undefined ? {} : { action: input.action }),
+          ...(sessionID === undefined ? {} : { sessionID }),
+        },
+        options(),
+      ) as Promise<UpdateSessionScopeResponse>
     },
 
     onChanged(handler: (event: ChangedEvent) => void, signal?: AbortSignal): () => void {

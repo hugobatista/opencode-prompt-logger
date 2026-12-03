@@ -1,11 +1,12 @@
 /** @jsxImportSource solid-js */
 import { Show, createMemo, createSignal } from "solid-js"
 import { createLatest, usePlugin } from "@opencode/plugin/gui"
-import { CONTRACT_VERSION } from "../rpc"
+import { CONTRACT_VERSION, type UpdateSessionScopeRequest } from "../rpc"
 import type { SettingsOverrides } from "../settings"
 import { promptLogApi } from "../rpc-client"
 import { errorMessage, warningLabel } from "../ui-support"
 import { displayText, formatBytes } from "../view-model"
+import { scopeLabel } from "../session-scope"
 
 const BUDGET_PRESETS = [
   { value: "64", bytes: 64 * 1024 * 1024, label: "64 MB" },
@@ -43,6 +44,19 @@ export function LogSettings() {
     try {
       await api().updateSettings(input)
       notify("Prompt logger", "settings saved", "success")
+      refresh()
+    } catch (cause) {
+      notify("Prompt logger", errorMessage(cause), "error")
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function applySessionScope(input: UpdateSessionScopeRequest): Promise<void> {
+    setBusy(true)
+    try {
+      const result = await api().updateSessionScope(input)
+      notify("Prompt logger", `logging: ${scopeLabel(result.sessionScope, result.effective.enabled)}`, "success")
       refresh()
     } catch (cause) {
       notify("Prompt logger", errorMessage(cause), "error")
@@ -187,6 +201,22 @@ export function LogSettings() {
     void apply({ retentionMaxSessions: Number(value) })
   }
 
+  const scopeDescription = createMemo(() => {
+    const scope = status.latest?.sessionScope
+    if (scope === undefined) {
+      return "This server does not expose a session scope; update the plugin to use it."
+    }
+    if (scope.mode === "all") {
+      return "Every session is recorded, subject to the master switch. Select a session from its prompt log panel to record only that session."
+    }
+    if (scope.sessions.length === 0) {
+      return "Logging is paused: the scope is limited to selected sessions and none is selected. Use “Log all sessions” to resume."
+    }
+    return `Logging is limited to ${scope.sessions.length} selected session${
+      scope.sessions.length === 1 ? "" : "s"
+    }. Only future requests are affected; retention still applies.`
+  })
+
   const warnings = createMemo(() => {
     const current = status.latest
     if (current === undefined) return []
@@ -233,6 +263,28 @@ export function LogSettings() {
             onChange={(checked) => void apply({ enabled: checked })}
           />
         </ctx.ui.SettingsRow>
+        <Show when={current()?.sessionScope !== undefined}>
+          <ctx.ui.SettingsRow id="session-scope" title="Session scope" description={scopeDescription()}>
+            <div data-slot="pl-row-actions">
+              <ctx.ui.Button
+                size="small"
+                variant="neutral"
+                disabled={busy() || current()?.sessionScope?.mode === "all"}
+                onClick={() => void applySessionScope({ mode: "all" })}
+              >
+                Log all sessions
+              </ctx.ui.Button>
+              <ctx.ui.Button
+                size="small"
+                variant="ghost"
+                disabled={busy() || (current()?.sessionScope?.sessions.length ?? 0) === 0}
+                onClick={() => void applySessionScope({ action: "clear" })}
+              >
+                Clear selected
+              </ctx.ui.Button>
+            </div>
+          </ctx.ui.SettingsRow>
+        </Show>
         <ctx.ui.SettingsRow
           id="http"
           title="Log HTTP bodies"

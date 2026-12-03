@@ -15,6 +15,10 @@ import { LogHeaderButton } from "./gui/header"
 import { LogPanel } from "./gui/panel"
 import { LogSettings } from "./gui/settings"
 import css from "./gui/log.css?inline"
+import { promptLogApi } from "./rpc-client"
+import { scopeLabel } from "./session-scope"
+import { toggleSessionArmed } from "./session-scope-client"
+import { errorMessage } from "./ui-support"
 
 /**
  * Desktop side of the plugin. The window has no filesystem access: every read
@@ -102,6 +106,38 @@ export default Plugin.define({
       }),
     )
 
+    ctx.add(
+      Command,
+      (): CommandItem => ({
+        id: "log-only-session",
+        title: "Log only this session",
+        description: "Record model requests for this session and pause the others",
+        group: "Prompt logger",
+        section: "session",
+        slash: { name: "prompt-log-only" },
+        run: async () => {
+          const session = ctx.sessions.current()
+          if (session === undefined) {
+            ctx.toast.show({ title: "Prompt logger", description: "Open a session first." })
+            return
+          }
+          try {
+            const result = await toggleSessionArmed(
+              promptLogApi(session.server.client, { directory: session.directory }),
+              session.id,
+            )
+            ctx.toast.show({
+              title: "Prompt logger",
+              description: `logging: ${scopeLabel(result.sessionScope, result.effective.enabled, session.id)}`,
+              variant: "success",
+            })
+          } catch (cause) {
+            ctx.toast.show({ title: "Prompt logger", description: errorMessage(cause), variant: "error" })
+          }
+        },
+      }),
+    )
+
     ctx.add(Slot, {
       at: "session.header",
       render: (input) => <LogHeaderButton session={input.session} />,
@@ -120,6 +156,12 @@ export default Plugin.define({
             title: "Log model requests",
             description: "Record one assembled request per model call",
             keywords: "prompt logging enabled disable",
+          },
+          {
+            id: "session-scope",
+            title: "Session scope",
+            description: "Record only selected sessions and pause the others",
+            keywords: "session scope only selected logging pause",
           },
           {
             id: "http",

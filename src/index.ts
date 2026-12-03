@@ -36,6 +36,8 @@ import {
   type StatusResponse,
   type TruncateRequest,
   type TruncateResponse,
+  type UpdateSessionScopeRequest,
+  type UpdateSessionScopeResponse,
   type UpdateSettingsRequest,
   type UpdateSettingsResponse,
 } from "./rpc"
@@ -49,6 +51,14 @@ import {
   type EffectiveSettings,
   type SettingsOverrides,
 } from "./settings"
+import {
+  SESSION_SCOPE_KEY,
+  changeSessionScope,
+  emptySessionScope,
+  parseSessionScope,
+  sessionAllowed,
+  type SessionScope,
+} from "./session-scope"
 
 type Registration = { dispose: () => Promise<void> }
 type EventSink = { emit: (name: "changed", data: ChangedEvent) => Promise<void> }
@@ -101,6 +111,26 @@ function validSettingsInput(input: UpdateSettingsRequest): boolean {
 }
 
 /**
+ * A scope change is one of three actions or one of two modes. Mixing both is
+ * ambiguous, and selecting a session needs a real ID.
+ */
+function validSessionScopeInput(input: UpdateSessionScopeRequest): boolean {
+  if (input.mode !== undefined && input.mode !== "all" && input.mode !== "only") return false
+  if (input.action !== undefined && input.action !== "only" && input.action !== "disarm" && input.action !== "clear") {
+    return false
+  }
+  if (input.mode !== undefined && input.action !== undefined) return false
+  if (input.mode === undefined && input.action === undefined) return false
+  if (input.sessionID !== undefined) {
+    if (typeof input.sessionID !== "string" || input.sessionID.length > 200) return false
+  }
+  if (input.action === "only" || input.action === "disarm") {
+    if (typeof input.sessionID !== "string" || input.sessionID.trim() === "") return false
+  }
+  return true
+}
+
+/**
  * Capture what is actually sent to the model: `event.system` is the fully
  * assembled system prompt (agent prompt + environment + AGENTS.md + skills),
  * and the `http.request` body is the provider-level payload after lowering.
@@ -130,6 +160,13 @@ export default Plugin.define({
       console.error(`prompt-logger: could not read settings: ${String(error)}`)
     }
     let effective: EffectiveSettings = mergeSettings(options, overrides)
+
+    let scope: SessionScope = emptySessionScope()
+    try {
+      scope = parseSessionScope(await ctx.storage.get(SESSION_SCOPE_KEY))
+    } catch (error) {
+      console.error(`prompt-logger: could not read the session scope: ${String(error)}`)
+    }
 
     let lastWriteAt: string | null = null
     let lastWriteError: WriteError | null = null
@@ -177,6 +214,7 @@ export default Plugin.define({
       registrations.push(
         await ctx.session.hook(kind, (event) => {
           if (!effective.enabled) return
+          if (!sessionAllowed(scope, event.sessionID)) return
           writer.writeAssembled(kind, event)
         }),
       )
@@ -184,6 +222,7 @@ export default Plugin.define({
     registrations.push(
       await ctx.session.hook("http.request", async (event) => {
         if (!effective.enabled || !effective.http) return
+        if (!sessionAllowed(scope, event.sessionID)) return
         await writer.writeHttp(event)
       }),
     )
@@ -257,6 +296,7 @@ export default Plugin.define({
                 maxSessions: Number.isFinite(policy.maxSessions) ? policy.maxSessions : null,
               },
             },
+            sessionScope: scope,
             cache: {
               requests: info.requests,
               requestBytes: info.requestBytes,
@@ -339,15 +379,50 @@ export default Plugin.define({
           try {
             await ctx.storage.remove(SETTINGS_KEY)
             await ctx.storage.remove(LEGACY_SETTINGS_KEY)
+            await ctx.storage.remove(SESSION_SCOPE_KEY)
           } catch (error) {
             console.error(`prompt-logger: could not reset settings: ${String(error)}`)
             return context.error("io", "could not reset settings", {}) as never
           }
           overrides = {}
+          scope = emptySessionScope()
           const wasEnabled = effective.enabled
           effective = mergeSettings(options, overrides)
           if (!wasEnabled && effective.enabled) prune()
           return { overrides, effective }
+        },
+
+        updateSessionScope: async (input, context): Promise<UpdateSessionScopeResponse> => {
+          const request = input as UpdateSessionScopeRequest
+          if (!validSessionScopeInput(request)) {
+            return context.error("bad_request", "invalid session scope", {}) as never
+          }
+          const next = changeSessionScope(scope, request)
+
+          // Persist the limited scope before enabling logging: if the settings
+          // write fails, logging stays off instead of falling back to all.
+          try {
+            await ctx.storage.set(SESSION_SCOPE_KEY, { mode: next.mode, sessions: next.sessions })
+          } catch (error) {
+            console.error(`prompt-logger: could not persist the session scope: ${String(error)}`)
+            return context.error("io", "could not persist the session scope", {}) as never
+          }
+          scope = next
+
+          const wasEnabled = effective.enabled
+          if (request.action === "only" && !effective.enabled) {
+            const nextOverrides = { ...overrides, enabled: true }
+            try {
+              await ctx.storage.set(SETTINGS_KEY, overridesForStorage(nextOverrides))
+            } catch (error) {
+              console.error(`prompt-logger: could not persist settings: ${String(error)}`)
+              return context.error("io", "could not persist settings", {}) as never
+            }
+            overrides = nextOverrides
+            effective = mergeSettings(options, overrides)
+          }
+          if (!wasEnabled && effective.enabled) prune()
+          return { sessionScope: scope, effective }
         },
       })
       .catch((error: unknown) => {

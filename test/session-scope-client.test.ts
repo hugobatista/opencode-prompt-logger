@@ -1,0 +1,42 @@
+import { describe, expect, test } from "bun:test"
+import type { PromptLogApi } from "../src/rpc-client"
+import type { SessionScope } from "../src/session-scope"
+import { toggleSessionArmed } from "../src/session-scope-client"
+
+const EFFECTIVE = {
+  enabled: true,
+  http: false,
+  diskBudget: 0,
+  retentionMaxAgeDays: 0,
+  retentionMaxSessions: 0,
+} as const
+
+function fakeApi(scope: SessionScope, calls: unknown[]): PromptLogApi {
+  return {
+    status: async () => ({ sessionScope: scope }),
+    updateSessionScope: async (input: unknown) => {
+      calls.push(input)
+      return { sessionScope: scope, effective: EFFECTIVE }
+    },
+  } as unknown as PromptLogApi
+}
+
+describe("session scope client", () => {
+  test("selects this session from the default all-sessions scope", async () => {
+    const calls: unknown[] = []
+    await toggleSessionArmed(fakeApi({ mode: "all", sessions: [], max: 50 }, calls), "ses_1")
+    expect(calls).toEqual([{ action: "only", sessionID: "ses_1" }])
+  })
+
+  test("disarms this session when it is selected", async () => {
+    const calls: unknown[] = []
+    await toggleSessionArmed(fakeApi({ mode: "only", sessions: ["ses_1"], max: 50 }, calls), "ses_1")
+    expect(calls).toEqual([{ action: "disarm", sessionID: "ses_1" }])
+  })
+
+  test("replaces a different selected session", async () => {
+    const calls: unknown[] = []
+    await toggleSessionArmed(fakeApi({ mode: "only", sessions: ["ses_2"], max: 50 }, calls), "ses_1")
+    expect(calls).toEqual([{ action: "only", sessionID: "ses_1" }])
+  })
+})

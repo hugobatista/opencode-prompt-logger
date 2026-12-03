@@ -80,6 +80,10 @@ to inspect the request that produced it.
 - Sanitizes every record before it is rendered: ANSI, OSC, control and bidi
   characters are stripped, and the viewer never interprets log content as
   markup.
+- Can **limit logging to selected sessions** from the viewer (`Shift+L` in the
+  TUI, the switch in the desktop panel, or `/prompt-log-only`). The scope is
+  runtime state stored on the server; the viewer still shows every session
+  already on disk, and **Reset to configuration** returns to every session.
 - Swallows write and retention failures: they are reported on stderr, shown as
   a warning in the viewer, and never break a model request.
 
@@ -94,6 +98,9 @@ server and never open the store themselves.
 
 In a session, run **`/prompt-log`** (or **Prompt log** in the command palette).
 The panel opens full screen and lists the newest records for that session.
+**`/prompt-log-only`** records only that session from the next request on; run
+it again to stop. The panel offers the same toggle in **Settings** and on
+`Shift+L`.
 
 From **Home**, the palette's **Prompt log** opens the global page instead: all
 sessions, and the same settings and maintenance actions. **Prompt logger
@@ -109,13 +116,14 @@ session, the palette command does not.
 | `n`            | Load older entries (at most 200 are kept in memory)          |
 | `e`            | Expand or collapse truncated sections in the request view    |
 | `Shift+E`      | Load the complete request (up to 16 MB) when truncated      |
-| `a`            | Switch between this session and all sessions (in the panel)  |
+| `a`            | Switch what is shown: this session or all sessions (panel)   |
 | `t`            | Cycle all / assembled / with-body requests                   |
 | `f`            | Search prompt content and metadata                           |
 | `l`            | Toggle live updates                                          |
+| `Shift+L`      | Log only this session (press again to pause it)              |
 | `x`            | Delete this session's log (confirmed)                        |
 | `X`            | Delete every session's log (confirmed)                       |
-| `c`            | Runtime settings and reset to the config                     |
+| `c`            | Runtime settings, reset to the config, session scope         |
 | `R`            | Refresh                                                      |
 | `?`            | Help                                                         |
 | `Esc`          | Back from a request, close the panel, or return Home         |
@@ -136,9 +144,11 @@ The same data is available in a **Prompt log** side tab, a session-header
 button, the **+** menu, the command palette, and a **Prompt logger** settings
 page. Install the package in `opencode.json(c)`; the desktop app reads its GUI
 from that server. The side tab is session-scoped by default and has the same
-scope/type/filter controls, a live toggle, a request view with **Copy JSON**,
-**Reveal request** and **Reveal body**, and the confirmed delete actions; the
-list footer has **Reveal store**. A truncated section shows a **Show more**
+show/type/filter controls, a live toggle, a **Log only this session** switch, a
+request view with **Copy JSON**, **Reveal request** and **Reveal body**, and the
+confirmed delete actions; the list footer has **Reveal store**. The
+**Log only this session** command (and `/prompt-log-only`) does the same from
+the palette. A truncated section shows a **Show more**
 button; the expanded text is computed only when clicked, revealed in 4 MB
 chunks, and rendered as plain text above 200k characters so the initial view
 stays responsive. The
@@ -426,6 +436,14 @@ storage path (`directory`) and `maintenance` are intentionally not
 overridable: moving the store is a configuration decision, and `maintenance` is
 the guardrail that can forbid destructive actions on a shared server.
 
+The same server-side storage holds the **session scope**. By default every
+session is recorded. **Log only this session** (`Shift+L` in the TUI, the
+desktop switch, or `/prompt-log-only`) switches the scope to `only` and selects
+that session; **Clear selected** pauses logging without falling back to every
+session. Selecting a session while the master switch is off turns it on with a
+runtime override. The scope affects only future writes — the viewer still shows
+every session already on disk — and **Reset to configuration** clears it too.
+
 ## Enabling, disabling and uninstalling
 
 ### Enable
@@ -539,9 +557,9 @@ function inspect(client: OpenCodeClient) {
 
 The definition is `PromptLogger`; the generated client returns schema-typed
 `unknown`, so `promptLogApi` is the one place that casts and clamps. The current
-contract is version 4. The methods are `status`, `list`, `read`, `search`,
-`truncate`, `updateSettings` and `resetSettings`, plus the coalesced `changed`
-event.
+contract is version 5. The methods are `status`, `list`, `read`, `search`,
+`truncate`, `updateSettings`, `resetSettings` and `updateSessionScope`, plus the
+coalesced `changed` event.
 A list entry carries an opaque `key` and a `cursor`; pass `key` to `read` and
 the last `cursor` to the next `list`. `search` covers the system prompt,
 messages, HTTP bodies and metadata. `truncate("current")` requires `sessionID`;
@@ -552,6 +570,10 @@ full read, 2 s / 128 MB per search.
 `read` takes `key` and an optional `maxBytes`: omit it for the 2 MB preview, or
 ask for up to 16 MB for an explicit full read. The response carries
 `moreAvailable` and `fullBytes` so a viewer knows whether loading more can help.
+`status.sessionScope` carries `{ mode, sessions, max }`. `updateSessionScope`
+takes one of `mode: "all" | "only"` or `action: "only" | "disarm" | "clear"`
+(the latter two need a `sessionID`); it returns the new scope and the effective
+settings, because selecting a session can turn logging on.
 
 ## Analysing the store
 

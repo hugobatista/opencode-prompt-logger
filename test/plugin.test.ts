@@ -6,7 +6,7 @@ import { join } from "node:path"
 import plugin from "../src/index"
 import type { Options } from "../src/core"
 import { MAX_FULL_RECORD_BYTES } from "../src/log/limits"
-import type { ListResponse, StatusResponse } from "../src/rpc"
+import { CONTRACT_VERSION, type ListResponse, type StatusResponse } from "../src/rpc"
 import { invalidateV2, v2SessionDir } from "../src/log/v2"
 
 type Event = Record<string, unknown>
@@ -452,6 +452,149 @@ describe("prompt-logger plugin", () => {
 
     const status = (await harness.call("status")) as StatusResponse
     expect(status.settings.diskBudget.origin).toBe("config")
+    await harness.cleanup()
+  })
+
+  test("logs every session by default and exposes the scope", async () => {
+    const store = storeOf("scope-default")
+    const harness = await createHarness({ directory: store })
+    await harness.run("context", contextEvent("ses_1"))
+    await harness.run("context", contextEvent("ses_2"))
+
+    const page = await waitList(harness)
+    expect(page.entries.map((entry) => entry.sessionID).sort()).toEqual(["ses_1", "ses_2"])
+
+    const status = (await harness.call("status")) as StatusResponse
+    expect(status.version).toBe(CONTRACT_VERSION)
+    expect(status.sessionScope).toEqual({ mode: "all", sessions: [], max: 50 })
+    await harness.cleanup()
+  })
+
+  test("limits logging to the selected session", async () => {
+    const store = storeOf("scope-only")
+    const harness = await createHarness({ directory: store, http: true })
+
+    const selected = (await harness.call("updateSessionScope", {
+      action: "only",
+      sessionID: "ses_1",
+    })) as { sessionScope: { mode: string; sessions: string[]; max: number }; effective: { enabled: boolean } }
+    expect(selected.sessionScope).toEqual({ mode: "only", sessions: ["ses_1"], max: 50 })
+    expect(selected.effective.enabled).toBe(true)
+
+    await harness.run("context", contextEvent("ses_1"))
+    await harness.run("context", contextEvent("ses_2"))
+    await harness.run("http.request", {
+      kind: "primary",
+      sessionID: "ses_1",
+      agent: "plan",
+      model: { providerID: "anthropic", id: "claude-sonnet-4-6" },
+      request: new Request("https://api.example.com/v1/messages", { method: "POST", body: "{}" }),
+    })
+    await harness.run("http.request", {
+      kind: "primary",
+      sessionID: "ses_2",
+      agent: "plan",
+      model: { providerID: "anthropic", id: "claude-sonnet-4-6" },
+      request: new Request("https://api.example.com/v1/messages", { method: "POST", body: "{}" }),
+    })
+
+    const page = await waitList(harness)
+    expect(page.entries.map((entry) => entry.sessionID)).toEqual(["ses_1"])
+    expect(page.entries[0]?.hasBody).toBe(true)
+    expect(harness.storage.get("sessionScope")).toEqual({ mode: "only", sessions: ["ses_1"] })
+    await harness.cleanup()
+  })
+
+  test("selecting a session while disabled turns logging on", async () => {
+    const store = storeOf("scope-enable")
+    const harness = await createHarness({ directory: store, enabled: false })
+
+    await harness.call("updateSessionScope", { action: "only", sessionID: "ses_1" })
+
+    const status = (await harness.call("status")) as StatusResponse
+    expect(status.settings.enabled).toEqual({ value: true, origin: "override" })
+    expect(status.sessionScope).toEqual({ mode: "only", sessions: ["ses_1"], max: 50 })
+    expect(harness.storage.get("settings")).toEqual({ enabled: true })
+
+    await harness.run("context", contextEvent("ses_1"))
+    await harness.run("context", contextEvent("ses_2"))
+    expect((await waitList(harness)).entries.map((entry) => entry.sessionID)).toEqual(["ses_1"])
+    await harness.cleanup()
+  })
+
+  test("disarming the last session pauses instead of logging everything", async () => {
+    const store = storeOf("scope-pause")
+    const harness = await createHarness({ directory: store })
+
+    await harness.call("updateSessionScope", { action: "only", sessionID: "ses_1" })
+    const disarmed = (await harness.call("updateSessionScope", {
+      action: "disarm",
+      sessionID: "ses_1",
+    })) as { sessionScope: { mode: string; sessions: string[]; max: number } }
+    expect(disarmed.sessionScope).toEqual({ mode: "only", sessions: [], max: 50 })
+
+    await harness.run("context", contextEvent("ses_1"))
+    await harness.run("context", contextEvent("ses_2"))
+    expect((await waitList(harness)).entries).toHaveLength(0)
+    await harness.cleanup()
+  })
+
+  test("resumes all sessions, clears the selection and resets the scope", async () => {
+    const store = storeOf("scope-resume")
+    const harness = await createHarness({ directory: store })
+
+    await harness.call("updateSessionScope", { action: "only", sessionID: "ses_1" })
+    await harness.run("context", contextEvent("ses_2"))
+    expect((await waitList(harness)).entries).toHaveLength(0)
+
+    await harness.call("updateSessionScope", { mode: "all" })
+    await harness.run("context", contextEvent("ses_2"))
+    expect((await waitList(harness)).entries).toHaveLength(1)
+
+    await harness.call("updateSessionScope", { action: "clear" })
+    await harness.run("context", contextEvent("ses_3"))
+    expect((await waitList(harness)).entries).toHaveLength(1)
+
+    await harness.call("resetSettings")
+    const status = (await harness.call("status")) as StatusResponse
+    expect(status.sessionScope).toEqual({ mode: "all", sessions: [], max: 50 })
+    expect(harness.storage.has("sessionScope")).toBe(false)
+
+    await harness.run("context", contextEvent("ses_3"))
+    expect((await waitList(harness)).entries).toHaveLength(2)
+    await harness.cleanup()
+  })
+
+  test("reads a persisted scope before the first request", async () => {
+    const store = storeOf("scope-persisted")
+    const harness = await createHarness(
+      { directory: store },
+      { sessionScope: { mode: "only", sessions: ["ses_1"] } },
+    )
+
+    await harness.run("context", contextEvent("ses_1"))
+    await harness.run("context", contextEvent("ses_2"))
+    expect((await waitList(harness)).entries.map((entry) => entry.sessionID)).toEqual(["ses_1"])
+    await harness.cleanup()
+  })
+
+  test("rejects an ambiguous or incomplete scope change", async () => {
+    const store = storeOf("scope-invalid")
+    const harness = await createHarness({ directory: store })
+
+    const missing = (await harness.call("updateSessionScope", { action: "only" })) as { type?: string }
+    expect(missing.type).toBe("bad_request")
+
+    const empty = (await harness.call("updateSessionScope", {})) as { type?: string }
+    expect(empty.type).toBe("bad_request")
+
+    const mixed = (await harness.call("updateSessionScope", {
+      mode: "all",
+      action: "only",
+      sessionID: "ses_1",
+    })) as { type?: string }
+    expect(mixed.type).toBe("bad_request")
+    expect(harness.storage.has("sessionScope")).toBe(false)
     await harness.cleanup()
   })
 })
