@@ -92,7 +92,7 @@
     "@happy-dom/global-registrator": "21.0.4",
     "@opencode/plugin": "2.4.4",
     "@opencode/theme": "2.4.4",
-    "@opentui/core": "0.9.10",
+    "@opentui/core": "0.9.12",
     "@opentui/solid": "0.9.10",
     "@types/bun": "^1.4.1",
     "@types/node": "^24.0.0",
