@@ -22,6 +22,10 @@ PRs that are too large to review efficiently will be asked to be split.
 
 - **Bun** (installed globally) — see [bun.sh](https://bun.sh)
 
+CI does not pin Bun. It reads the Bun version embedded in the latest stable
+OpenCode release and uses it for install, build and tests. Run
+`bun run check:host` to compare your local Bun with the host.
+
 ## Getting Started
 
 1. **Fork the repository** on GitHub
