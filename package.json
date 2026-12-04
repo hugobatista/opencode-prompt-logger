@@ -71,6 +71,7 @@
   "scripts": {
     "test": "bun test",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.gui.json",
+    "check:host": "bash scripts/check-host.sh",
     "build": "bun run scripts/build.ts",
     "build:gui": "vite build",
     "dev:gui": "vite build --watch",
