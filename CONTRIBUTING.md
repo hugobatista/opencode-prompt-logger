@@ -23,8 +23,10 @@ PRs that are too large to review efficiently will be asked to be split.
 - **Bun** (installed globally) — see [bun.sh](https://bun.sh)
 
 CI does not pin Bun. It reads the Bun version embedded in the latest stable
-OpenCode release and uses it for install, build and tests. Run
-`bun run check:host` to compare your local Bun with the host.
+OpenCode release and uses it for install, build and tests. The lint and test
+jobs also install the matching `@opencode/plugin`/`@opencode/theme` versions on
+top of the locked baseline. Run `bun run check:host` to compare your local Bun
+with the host.
 
 ## Getting Started
 

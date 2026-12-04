@@ -30,7 +30,7 @@
     "viewer"
   ],
   "engines": {
-    "opencode": ">=2.4.3"
+    "opencode": ">=2.4.4"
   },
   "publishConfig": {
     "access": "public"
@@ -90,8 +90,8 @@
   },
   "devDependencies": {
     "@happy-dom/global-registrator": "21.0.4",
-    "@opencode/plugin": "2.4.3",
-    "@opencode/theme": "2.4.3",
+    "@opencode/plugin": "2.4.4",
+    "@opencode/theme": "2.4.4",
     "@opentui/core": "0.9.10",
     "@opentui/solid": "0.9.10",
     "@types/bun": "^1.4.1",

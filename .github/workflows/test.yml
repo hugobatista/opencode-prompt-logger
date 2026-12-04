@@ -59,6 +59,9 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
+      - name: Install host SDK
+        run: bash scripts/host-sdk.sh "${{ steps.host.outputs.opencode }}"
+
       # The TUI and desktop bundle tests evaluate the published artifacts, so
       # the build runs before the suite.
       - name: Build
