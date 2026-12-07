@@ -9,6 +9,7 @@ on:
       - 'test/**'
       - 'package.json'
       - 'bun.lock'
+      - '.github/workflows/**'
       - 'bunfig.toml'
       - 'tsconfig*.json'
   pull_request:
