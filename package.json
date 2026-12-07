@@ -72,6 +72,7 @@
     "test": "bun test",
     "typecheck": "bun node_modules/typescript/lib/tsc.js --noEmit && bun node_modules/typescript/lib/tsc.js -p tsconfig.gui.json",
     "check:host": "bash scripts/check-host.sh",
+    "check:tarball": "bun run scripts/check-tarball.ts",
     "build": "bun run scripts/build.ts",
     "build:gui": "bun node_modules/vite/bin/vite.js build",
     "dev:gui": "bun node_modules/vite/bin/vite.js build --watch",
@@ -79,7 +80,7 @@
     "demo": "bun run scripts/demo.ts",
     "screenshots": "bun run scripts/screenshots.ts",
     "check:package": "bun run scripts/check-package.ts",
-    "prepublishOnly": "bun run typecheck && bun run build && bun test && bun run check:package"
+    "prepublishOnly": "bun run typecheck && bun run build && bun test && bun run check:package && bun run check:tarball"
   },
   "peerDependencies": {
     "@opencode/plugin": ">=2.4.3",
