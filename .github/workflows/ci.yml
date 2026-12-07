@@ -1,4 +1,4 @@
-name: test
+name: ci
 
 on:
   push:
@@ -15,7 +15,7 @@ on:
     branches: [master, main]
   workflow_dispatch:
 
-run-name: ${{ github.ref_name }} -> test ( ${{ github.run_attempt }} )
+run-name: ${{ github.ref_name }} -> ci ( ${{ github.run_attempt }} )
 
 permissions:
   contents: read
@@ -25,6 +25,46 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  lint:
+    name: lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Echo current date and time
+        id: datetime
+        run: |
+          echo "datetime: $(date '+%Y-%m-%d %H:%M:%S')"
+
+      - name: Checkout Code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+
+      - name: Resolve host toolchain
+        id: host
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/host-bun.sh
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: ${{ steps.host.outputs.bun }}
+
+      - name: Record toolchain
+        run: |
+          echo "OpenCode ${{ steps.host.outputs.opencode }} / Bun $(bun --version)" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Install host SDK
+        run: bash scripts/host-sdk.sh "${{ steps.host.outputs.opencode }}"
+
+      - name: Type check
+        run: bun run typecheck
+
   test:
     name: test
     runs-on: ubuntu-latest

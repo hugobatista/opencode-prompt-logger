@@ -46,8 +46,8 @@ jobs:
     - name: Get version
       id: get_version
       run: |
-        export version=$(node -p "require('./package.json').version")
-        echo "version=$version" >> $GITHUB_OUTPUT
+        version=$(node -p "require('./package.json').version")
+        echo "version=${version}" >> "$GITHUB_OUTPUT"
 
     #validates that the version is a valid semver
     - name: Validate version
