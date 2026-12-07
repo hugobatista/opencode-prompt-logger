@@ -73,5 +73,8 @@ jobs:
       - name: Check the package
         run: bun run check:package
 
+      - name: Check the package tarball
+        run: bun run check:tarball
+
       - name: Check the performance budgets
         run: bun run bench --budget --size 30
