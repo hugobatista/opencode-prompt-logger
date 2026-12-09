@@ -54,6 +54,23 @@ with the host.
    ```
 6. **Push and open a PR** against the `main` branch, filling in the PR template completely.
 
+## Pre-release checklist
+
+```sh
+bun install
+bun run typecheck
+bun run build
+bun test
+bun run check:package
+bun run check:tarball
+bun run bench --budget --size 30
+npm pack --dry-run
+```
+
+Inspect the pack list (`dist/`, `README.md`, `LICENSE` only). Scan for secrets
+before `npm publish` — the test fixtures and the docs must not contain real
+prompts.
+
 ## Response Time Expectations
 
 Reviews may take a few days depending on availability. A PR sitting without a response is not a rejection. Please feel free to leave a polite ping after a week if there's been no activity.

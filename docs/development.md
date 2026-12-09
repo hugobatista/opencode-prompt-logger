@@ -140,23 +140,7 @@ changes need `bun run build` and `opencode service restart` (or a config reload)
 Pointing at `src` no longer works with the 2.4 host resolver: it expects the
 package's `./server` and `./tui` exports, which only the root manifest provides.
 
-## Pre-release checklist
-
-```sh
-bun install
-bun run typecheck
-bun run build
-bun test
-bun run check:package
-bun run bench --budget --size 30
-npm pack --dry-run
-```
-
-Inspect the pack list (`dist/`, `README.md`, `LICENSE` only). Scan for secrets
-before `npm publish` — the test fixtures and this README must not contain real
-prompts.
-
-### README images on npm
+## README images on npm
 
 The README uses relative `docs/...` paths. npm rewrites them against the
 repository in `package.json` (`repository.url`) to
@@ -179,6 +163,9 @@ Keep these constraints in mind:
   URL. Keep the relative path for GitHub and local previews.
 
 ## Releasing
+
+Run the [pre-release checklist](../CONTRIBUTING.md#pre-release-checklist) before
+publishing.
 
 The first version is published by hand, because npm trusted publishing can only be
 configured for a package that already exists:
