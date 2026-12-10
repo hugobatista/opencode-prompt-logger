@@ -68,7 +68,31 @@ local or a remote server.
 Open the **Prompt log** side tab, the session-header button, the **+** menu or the
 command palette. Filter by request type, search prompt content, copy the JSON,
 reveal the stored files and follow live updates. The settings page holds the
-stored settings, store health and maintenance actions.
+stored settings, store health and maintenance actions. Its **About** section and
+the TUI settings dialog show the installed plugin version. `enabled` is the
+master switch (off hides the viewer and stops the runtime); `capture` records new
+prompts and model requests while the viewer keeps working with existing logs. When the plugin is disabled, only **General → Enabled** and **About** remain; enable it to edit the other settings.
+
+#### Debug log
+
+**Debug logging** writes settings, retention, viewer and error events to a
+per-user file. It never includes prompts, message content, request bodies, tokens
+or credentials. The file is capped at 1 MiB and rotated to `debug.log.1`.
+
+- Linux: `$XDG_STATE_HOME/opencode/prompt-logger/debug.log`, falling back to
+  `~/.local/state/opencode/prompt-logger/debug.log`.
+- macOS: `~/Library/Application Support/opencode/prompt-logger/debug.log`.
+- Windows: `%LOCALAPPDATA%\opencode\prompt-logger\debug.log`.
+
+The Desktop Debug section shows `path · size`, copies or reveals the server-side
+file and can clear it; the TUI dialog shows the same path and size. Errors are
+written even when debug logging is off.
+
+### Breaking change in 0.3.0
+
+The old `enabled` setting meant "capture prompts". It is migrated to `capture`,
+and the new master `enabled` starts `true`; the viewer stays available when
+capture is off.
 
 ![Request list in the desktop panel](docs/screenshot-desktop-list.png)
 

@@ -31,7 +31,7 @@ export function LogHeaderButton(props: {
 
   const indicator = createMemo(() => {
     const current = logging.state()
-    if (current === undefined) return undefined
+    if (current === undefined || !current.master) return undefined
     return loggingIndicator({ ...current, sessionID: props.input.session.id })
   })
 
@@ -51,6 +51,7 @@ export function LogHeaderButton(props: {
   }
 
   return (
+    <Show when={logging.state()?.master !== false}>
     <ctx.ui.Tooltip value={detail()}>
       <Show
         when={props.input.compact !== true}
@@ -76,5 +77,6 @@ export function LogHeaderButton(props: {
         </ctx.ui.Button>
       </Show>
     </ctx.ui.Tooltip>
+    </Show>
   )
 }

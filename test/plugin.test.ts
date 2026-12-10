@@ -163,19 +163,19 @@ describe("prompt-logger plugin", () => {
 
   test("does not write or create a directory when disabled, but keeps the rpc", async () => {
     const store = storeOf("disabled")
-    const harness = await createHarness({ directory: store, enabled: false })
+    const harness = await createHarness({ directory: store, capture: false })
     expect(harness.names).toHaveLength(5)
 
     await harness.run("context", contextEvent("ses_1"))
     expect(existsSync(join(store, "sessions"))).toBe(false)
 
     const status = (await harness.call("status")) as StatusResponse
-    expect(status.settings.enabled).toBe(false)
+    expect(status.settings.capture).toBe(false)
     expect(status.store.exists).toBe(false)
     expect(status.store.directory).toBe(false)
     expect(status.store.path).toBe(store)
     expect(status.settings.directory).toBe(store)
-    expect(harness.storage.get("settings")).toMatchObject({ enabled: false, directory: store })
+    expect(harness.storage.get("settings")).toMatchObject({ capture: false, directory: store })
     await harness.cleanup()
   })
 
@@ -274,19 +274,19 @@ describe("prompt-logger plugin", () => {
 
   test("turns logging on at runtime through the stored settings", async () => {
     const store = storeOf("enable")
-    const harness = await createHarness({ directory: store, enabled: false })
+    const harness = await createHarness({ directory: store, capture: false })
 
     await harness.run("context", contextEvent("ses_1"))
     expect(existsSync(join(store, "sessions"))).toBe(false)
 
-    await setSettings(harness, { enabled: true })
-    expect(harness.storage.get("settings")).toMatchObject({ enabled: true, directory: store })
+    await setSettings(harness, { capture: true })
+    expect(harness.storage.get("settings")).toMatchObject({ capture: true, directory: store })
 
     await harness.run("context", contextEvent("ses_2"))
     expect((await waitList(harness, { sessionID: "ses_2" })).entries).toHaveLength(1)
 
     const status = (await harness.call("status")) as StatusResponse
-    expect(status.settings.enabled).toBe(true)
+    expect(status.settings.capture).toBe(true)
     await harness.cleanup()
   })
 
@@ -312,12 +312,12 @@ describe("prompt-logger plugin", () => {
 
   test("resets every setting to the built-in defaults", async () => {
     const store = storeOf("reset")
-    const harness = await createHarness({ directory: store, enabled: false })
+    const harness = await createHarness({ directory: store, capture: false })
 
     await harness.run("context", contextEvent("ses_1"))
     expect((await waitList(harness)).entries).toHaveLength(0)
 
-    await setSettings(harness, { enabled: true, http: true, diskBudget: 1024, retentionMaxAgeDays: 7 })
+    await setSettings(harness, { capture: true, http: true, diskBudget: 1024, retentionMaxAgeDays: 7 })
     await harness.run("context", contextEvent("ses_1"))
     expect((await waitList(harness)).entries).toHaveLength(1)
 
@@ -327,7 +327,7 @@ describe("prompt-logger plugin", () => {
     expect(harness.storage.has("sessionScope")).toBe(false)
 
     const status = (await harness.call("status")) as StatusResponse
-    expect(status.settings.enabled).toBe(true)
+    expect(status.settings.capture).toBe(true)
     expect(status.settings.http).toBe(false)
     expect(status.settings.diskBudget).toBe(DEFAULT_SETTINGS.diskBudget)
     expect(status.settings.directory).toBe("")
@@ -338,12 +338,12 @@ describe("prompt-logger plugin", () => {
   test("repairs an invalid stored settings object", async () => {
     const store = storeOf("repair")
     const harness = await createHarness(undefined, {
-      settings: { ...DEFAULT_SETTINGS, directory: store, enabled: "yes" },
+      settings: { ...DEFAULT_SETTINGS, directory: store, capture: "yes" },
     })
     expect(harness.storage.get("settings")).toEqual({ ...DEFAULT_SETTINGS, directory: store })
 
     const status = (await harness.call("status")) as StatusResponse
-    expect(status.settings.enabled).toBe(true)
+    expect(status.settings.capture).toBe(true)
     expect(status.store.path).toBe(store)
     await harness.cleanup()
   })
@@ -429,7 +429,7 @@ describe("prompt-logger plugin", () => {
     expect(event).toBeDefined()
     const data = event?.[1] as SettingsResponse
     expect(data.settings.http).toBe(true)
-    expect(data.settings.enabled).toBe(true)
+    expect(data.settings.capture).toBe(true)
     expect(data.sessionScope.mode).toBe("all")
     await harness.cleanup()
   })
@@ -555,9 +555,9 @@ describe("prompt-logger plugin", () => {
     const selected = (await harness.call("updateSessionScope", {
       action: "only",
       sessionID: "ses_1",
-    })) as { sessionScope: { mode: string; sessions: string[]; max: number }; settings: { enabled: boolean } }
+    })) as { sessionScope: { mode: string; sessions: string[]; max: number }; settings: { capture: boolean } }
     expect(selected.sessionScope).toEqual({ mode: "only", sessions: ["ses_1"], max: 50 })
-    expect(selected.settings.enabled).toBe(true)
+    expect(selected.settings.capture).toBe(true)
 
     await harness.run("context", contextEvent("ses_1"))
     await harness.run("context", contextEvent("ses_2"))
@@ -585,14 +585,14 @@ describe("prompt-logger plugin", () => {
 
   test("selecting a session while disabled turns logging on", async () => {
     const store = storeOf("scope-enable")
-    const harness = await createHarness({ directory: store, enabled: false })
+    const harness = await createHarness({ directory: store, capture: false })
 
     await harness.call("updateSessionScope", { action: "only", sessionID: "ses_1" })
 
     const status = (await harness.call("status")) as StatusResponse
-    expect(status.settings.enabled).toBe(true)
+    expect(status.settings.capture).toBe(true)
     expect(status.sessionScope).toEqual({ mode: "only", sessions: ["ses_1"], max: 50 })
-    expect(harness.storage.get("settings")).toMatchObject({ enabled: true, directory: store })
+    expect(harness.storage.get("settings")).toMatchObject({ capture: true, directory: store })
 
     await harness.run("context", contextEvent("ses_1"))
     await harness.run("context", contextEvent("ses_2"))
@@ -610,10 +610,10 @@ describe("prompt-logger plugin", () => {
       sessionID: "ses_1",
     })) as {
       sessionScope: { mode: string; sessions: string[]; max: number }
-      settings: { enabled: boolean }
+      settings: { capture: boolean }
     }
     expect(disarmed.sessionScope).toEqual({ mode: "only", sessions: [], max: 50 })
-    expect(disarmed.settings.enabled).toBe(true)
+    expect(disarmed.settings.capture).toBe(true)
 
     await harness.run("context", contextEvent("ses_1"))
     await harness.run("context", contextEvent("ses_2"))
@@ -623,7 +623,7 @@ describe("prompt-logger plugin", () => {
 
   test("disarming a session that turned logging on restores the previous off state", async () => {
     const store = storeOf("scope-restore-off")
-    const harness = await createHarness({ directory: store, enabled: false })
+    const harness = await createHarness({ directory: store, capture: false })
 
     await harness.call("updateSessionScope", { action: "only", sessionID: "ses_1" })
     expect(harness.storage.get(SESSION_SCOPE_RESTORE_KEY)).toEqual({ mode: "all", sessions: [] })
@@ -633,12 +633,12 @@ describe("prompt-logger plugin", () => {
       sessionID: "ses_1",
     })) as {
       sessionScope: { mode: string; sessions: string[]; max: number }
-      settings: { enabled: boolean }
+      settings: { capture: boolean }
     }
     expect(disarmed.sessionScope).toEqual({ mode: "all", sessions: [], max: 50 })
-    expect(disarmed.settings.enabled).toBe(false)
+    expect(disarmed.settings.capture).toBe(false)
     expect(harness.storage.get("sessionScope")).toEqual({ mode: "all", sessions: [] })
-    expect(harness.storage.get("settings")).toMatchObject({ enabled: false, directory: store })
+    expect(harness.storage.get("settings")).toMatchObject({ capture: false, directory: store })
     expect(harness.storage.has(SESSION_SCOPE_RESTORE_KEY)).toBe(false)
 
     await harness.run("context", contextEvent("ses_1"))
@@ -650,7 +650,7 @@ describe("prompt-logger plugin", () => {
   test("restores the limited scope that was active before the arm", async () => {
     const store = storeOf("scope-restore-limited")
     const harness = await createHarness(
-      { directory: store, enabled: false },
+      { directory: store, capture: false },
       { sessionScope: { mode: "only", sessions: ["ses_2"] } },
     )
 
@@ -662,17 +662,17 @@ describe("prompt-logger plugin", () => {
       sessionID: "ses_1",
     })) as {
       sessionScope: { mode: string; sessions: string[]; max: number }
-      settings: { enabled: boolean }
+      settings: { capture: boolean }
     }
     expect(disarmed.sessionScope).toEqual({ mode: "only", sessions: ["ses_2"], max: 50 })
-    expect(disarmed.settings.enabled).toBe(false)
+    expect(disarmed.settings.capture).toBe(false)
     await harness.cleanup()
   })
 
   test("disarming one of several selected sessions keeps logging on", async () => {
     const store = storeOf("scope-disarm-many")
     const harness = await createHarness(
-      { directory: store, enabled: true },
+      { directory: store, capture: true },
       {
         sessionScope: { mode: "only", sessions: ["ses_1", "ses_2"] },
         [SESSION_SCOPE_RESTORE_KEY]: { mode: "all", sessions: [] },
@@ -684,10 +684,10 @@ describe("prompt-logger plugin", () => {
       sessionID: "ses_1",
     })) as {
       sessionScope: { mode: string; sessions: string[]; max: number }
-      settings: { enabled: boolean }
+      settings: { capture: boolean }
     }
     expect(disarmed.sessionScope).toEqual({ mode: "only", sessions: ["ses_2"], max: 50 })
-    expect(disarmed.settings.enabled).toBe(true)
+    expect(disarmed.settings.capture).toBe(true)
     // The marker stays so disarming the last session can still undo the arm.
     expect(harness.storage.get(SESSION_SCOPE_RESTORE_KEY)).toEqual({ mode: "all", sessions: [] })
     await harness.cleanup()
@@ -695,10 +695,10 @@ describe("prompt-logger plugin", () => {
 
   test("an explicit master-switch change cancels the restore", async () => {
     const store = storeOf("scope-restore-settings")
-    const harness = await createHarness({ directory: store, enabled: false })
+    const harness = await createHarness({ directory: store, capture: false })
 
     await harness.call("updateSessionScope", { action: "only", sessionID: "ses_1" })
-    await setSettings(harness, { enabled: false })
+    await setSettings(harness, { capture: false })
     expect(harness.storage.has(SESSION_SCOPE_RESTORE_KEY)).toBe(false)
 
     const disarmed = (await harness.call("updateSessionScope", {
@@ -706,23 +706,23 @@ describe("prompt-logger plugin", () => {
       sessionID: "ses_1",
     })) as {
       sessionScope: { mode: string; sessions: string[]; max: number }
-      settings: { enabled: boolean }
+      settings: { capture: boolean }
     }
     expect(disarmed.sessionScope).toEqual({ mode: "only", sessions: [], max: 50 })
-    expect(disarmed.settings.enabled).toBe(false)
+    expect(disarmed.settings.capture).toBe(false)
     await harness.cleanup()
   })
 
   test("an explicit scope transition cancels the restore", async () => {
     const store = storeOf("scope-restore-transition")
-    const harness = await createHarness({ directory: store, enabled: false })
+    const harness = await createHarness({ directory: store, capture: false })
 
     await harness.call("updateSessionScope", { action: "only", sessionID: "ses_1" })
     await harness.call("updateSessionScope", { action: "clear" })
     expect(harness.storage.has(SESSION_SCOPE_RESTORE_KEY)).toBe(false)
 
     const status = (await harness.call("status")) as StatusResponse
-    expect(status.settings.enabled).toBe(true)
+    expect(status.settings.capture).toBe(true)
     expect(status.sessionScope).toEqual({ mode: "only", sessions: [], max: 50 })
     await harness.cleanup()
   })
@@ -730,8 +730,8 @@ describe("prompt-logger plugin", () => {
   test("a disarm in another location restores the auto-enabled off state", async () => {
     const store = storeOf("scope-restore-cross-location")
     const storage = new Map<string, unknown>()
-    const first = await createHarness({ directory: store, enabled: false }, undefined, storage)
-    const second = await createHarness({ directory: store, enabled: false }, undefined, storage)
+    const first = await createHarness({ directory: store, capture: false }, undefined, storage)
+    const second = await createHarness({ directory: store, capture: false }, undefined, storage)
 
     await first.call("updateSessionScope", { action: "only", sessionID: "ses_1" })
     const disarmed = (await second.call("updateSessionScope", {
@@ -739,11 +739,11 @@ describe("prompt-logger plugin", () => {
       sessionID: "ses_1",
     })) as {
       sessionScope: { mode: string; sessions: string[]; max: number }
-      settings: { enabled: boolean }
+      settings: { capture: boolean }
     }
     expect(disarmed.sessionScope).toEqual({ mode: "all", sessions: [], max: 50 })
-    expect(disarmed.settings.enabled).toBe(false)
-    expect(storage.get("settings")).toMatchObject({ enabled: false, directory: store })
+    expect(disarmed.settings.capture).toBe(false)
+    expect(storage.get("settings")).toMatchObject({ capture: false, directory: store })
 
     await second.cleanup()
     await first.cleanup()
@@ -814,9 +814,9 @@ describe("prompt-logger plugin", () => {
     const first = await createHarness({ directory: store }, undefined, storage)
     const second = await createHarness({ directory: store }, undefined, storage)
 
-    await setSettings(first, { enabled: false })
+    await setSettings(first, { capture: false })
     const status = (await second.call("status")) as StatusResponse
-    expect(status.settings.enabled).toBe(false)
+    expect(status.settings.capture).toBe(false)
 
     await second.cleanup()
     await first.cleanup()
@@ -828,7 +828,7 @@ describe("prompt-logger plugin", () => {
     const first = await createHarness({ directory: store }, undefined, storage)
     const second = await createHarness({ directory: store }, undefined, storage)
 
-    await setSettings(first, { enabled: false })
+    await setSettings(first, { capture: false })
     const future = Date.now() + 1_100
     setSystemTime(new Date(future))
     try {
@@ -865,21 +865,21 @@ describe("prompt-logger plugin", () => {
     await first.cleanup()
   })
 
-  test("selecting a session reads the current master switch from another location", async () => {
+  test("selecting a session reads the current capture from another location", async () => {
     const store = storeOf("cross-location-enable")
     const storage = new Map<string, unknown>()
     const first = await createHarness({ directory: store }, undefined, storage)
     const second = await createHarness({ directory: store }, undefined, storage)
 
-    await setSettings(first, { enabled: false })
-    // `second` still has the setup snapshot (`enabled: true`). Selecting a
+    await setSettings(first, { capture: false })
+    // `second` still has the setup snapshot (`capture: true`). Selecting a
     // session must refresh it before deciding whether to turn logging on.
     const selected = (await second.call("updateSessionScope", {
       action: "only",
       sessionID: "ses_1",
-    })) as { settings: { enabled: boolean } }
-    expect(selected.settings.enabled).toBe(true)
-    expect(storage.get("settings")).toMatchObject({ enabled: true, directory: store })
+    })) as { settings: { capture: boolean } }
+    expect(selected.settings.capture).toBe(true)
+    expect(storage.get("settings")).toMatchObject({ capture: true, directory: store })
 
     await second.run("context", contextEvent("ses_1"))
     await second.run("context", contextEvent("ses_2"))

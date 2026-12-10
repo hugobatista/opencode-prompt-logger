@@ -221,7 +221,7 @@ if (existsSync(bundlePath)) {
 
     test("shows the titlebar pill for the routed session's server", async () => {
       const status = {
-        settings: { enabled: true },
+        settings: { enabled: true, capture: true },
         sessionScope: { mode: "all", sessions: [], max: 50 },
       }
       const client = {
@@ -256,7 +256,7 @@ if (existsSync(bundlePath)) {
 
     test("renders the session header chip with the effective state", async () => {
       const status = {
-        settings: { enabled: true },
+        settings: { enabled: true, capture: true },
         sessionScope: { mode: "all", sessions: [], max: 50 },
       }
       const client = {
@@ -333,6 +333,7 @@ if (existsSync(bundlePath)) {
         },
         settings: {
           enabled: true,
+          capture: true,
           http: true,
           diskBudget: 268435456,
           directory: "/tmp/opencode/prompt-logger",
@@ -407,7 +408,7 @@ if (existsSync(bundlePath)) {
       )
       await new Promise((resolve) => setTimeout(resolve, 200))
       const text = container.textContent ?? ""
-      expect(text).toContain("Log model requests")
+      expect(text).toContain("Capture prompts")
       expect(text).toContain("Request cache")
       expect(text).toContain("Reset settings")
       expect(text).toContain("Delete actions")
@@ -421,6 +422,7 @@ if (existsSync(bundlePath)) {
         {
           settings: {
             enabled: false,
+            capture: true,
             http: true,
             diskBudget: 268435456,
             retentionMaxAgeDays: 30,

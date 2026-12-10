@@ -31,7 +31,7 @@ describe("runtime state", () => {
       {
         settings: async () => {
           settingsReads += 1
-          return { enabled: false, diskBudget: 1024 }
+          return { enabled: false, capture: true, diskBudget: 1024 }
         },
         scope: async () => {
           scopeReads += 1
@@ -102,7 +102,7 @@ describe("runtime state", () => {
       {
         settings: async () => {
           if (fail) throw new Error("settings unavailable")
-          return { enabled: false }
+          return { enabled: false, capture: true }
         },
         scope: async () => {
           if (fail) throw new Error("scope unavailable")
@@ -182,7 +182,7 @@ describe("runtime state", () => {
     const first = state.refresh()
     const second = state.refresh()
     await Promise.resolve()
-    gate.resolve({ enabled: false })
+    gate.resolve({ enabled: false, capture: true })
     await Promise.all([first, second])
 
     expect(settingsReads).toBe(2)

@@ -48,17 +48,19 @@ export default Plugin.define({
 
     // The titlebar is app-wide while settings live on a server. Follow the
     // routed session's server, and hide the pill on Home rather than guess.
+    let master = (): boolean => true
     const disposeTitlebar = createRoot((dispose) => {
       const logging = createLoggingState(() => {
         const session = ctx.sessions.current()
         if (session === undefined) return undefined
         return { client: session.server.client, location: { directory: session.directory } }
       })
+      master = () => logging.state()?.master ?? true
 
       ctx.add(TitlebarItem, () => {
         const session = ctx.sessions.current()
         const current = logging.state()
-        if (session === undefined || current === undefined) return undefined
+        if (session === undefined || current === undefined || !current.master) return undefined
         const indicator = loggingIndicator(current)
         if (indicator.tone === "off") return undefined
         return {
@@ -97,13 +99,11 @@ export default Plugin.define({
         icon: ctx.icons.record,
         cached: true,
       },
-      list: (input) => (input.open.includes("log") ? [logTab] : []),
+      list: (input) => (input.open.includes("log") && master() ? [logTab] : []),
       render: (props) => <LogPanel session={props.session} />,
     })
 
-    ctx.add(
-      MenuItem,
-      (): MenuItemItem => ({
+    ctx.add(MenuItem, (): MenuItemItem | undefined => (master() ? ({
         menu: "session.panel",
         id: "log",
         title: "Prompt log",
@@ -114,12 +114,9 @@ export default Plugin.define({
           if (session === undefined) return
           ctx.layout.open(`${ctx.id}:log`, session, { tab: "select" })
         },
-      }),
-    )
+      }) : undefined))
 
-    ctx.add(
-      Command,
-      (): CommandItem => ({
+    ctx.add(Command, (): CommandItem | undefined => (master() ? ({
         id: "log",
         title: "Prompt log",
         description: "Inspect the assembled prompt and the raw request body",
@@ -127,6 +124,10 @@ export default Plugin.define({
         section: "session",
         slash: { name: "prompt-log" },
         run: () => {
+          if (!master()) {
+            ctx.toast.show({ title: "Prompt logger", description: "Prompt logger is disabled." })
+            return
+          }
           const session = ctx.sessions.current()
           if (session === undefined) {
             // The settings page is global: logging can be enabled before a
@@ -136,8 +137,7 @@ export default Plugin.define({
           }
           ctx.layout.open(`${ctx.id}:log`, session, { tab: "select" })
         },
-      }),
-    )
+      }) : undefined))
 
     ctx.add(
       Command,
@@ -151,9 +151,7 @@ export default Plugin.define({
       }),
     )
 
-    ctx.add(
-      Command,
-      (): CommandItem => ({
+    ctx.add(Command, (): CommandItem | undefined => (master() ? ({
         id: "log-only-session",
         title: "Log only this session",
         description: "Record model requests for this session and pause the others",
@@ -161,6 +159,10 @@ export default Plugin.define({
         section: "session",
         slash: { name: "prompt-log-only" },
         run: async () => {
+          if (!master()) {
+            ctx.toast.show({ title: "Prompt logger", description: "Prompt logger is disabled." })
+            return
+          }
           const session = ctx.sessions.current()
           if (session === undefined) {
             ctx.toast.show({ title: "Prompt logger", description: "Open a session first." })
@@ -173,15 +175,14 @@ export default Plugin.define({
             )
             ctx.toast.show({
               title: "Prompt logger",
-              description: `logging: ${scopeLabel(result.sessionScope, result.settings.enabled, session.id)}`,
+              description: `logging: ${scopeLabel(result.sessionScope, result.settings.capture, session.id)}`,
               variant: "success",
             })
           } catch (cause) {
             ctx.toast.show({ title: "Prompt logger", description: errorMessage(cause), variant: "error" })
           }
         },
-      }),
-    )
+      }) : undefined))
 
     ctx.add(Slot, {
       at: "session.header",
@@ -198,9 +199,15 @@ export default Plugin.define({
         return [
           {
             id: "enabled",
-            title: "Log model requests",
+            title: "Enabled",
+            description: "Turn the plugin on or off",
+            keywords: "master enable disable plugin",
+          },
+          {
+            id: "capture",
+            title: "Capture prompts",
             description: "Record one assembled request per model call",
-            keywords: "prompt logging enabled disable",
+            keywords: "capture prompt logging enabled disable",
           },
           {
             id: "session-scope",

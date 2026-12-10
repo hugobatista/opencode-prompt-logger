@@ -1,5 +1,5 @@
 /**
- * Session-scoped logging. `enabled` stays the master switch; this scope only
+ * Session-scoped logging. `enabled` stays the capture switch; this scope only
  * decides which sessions are written while it is on.
  *
  * The scope is runtime state, persisted in the plugin's server storage next to
@@ -35,9 +35,9 @@ export type SessionScopeChange = {
 export const SESSION_SCOPE_KEY = "sessionScope"
 
 /**
- * Internal marker written when "Log only this session" turns the master switch
+ * Internal marker written when "Log only this session" turns the capture switch
  * on. While it exists, disarming the last selected session restores the scope
- * it captured and turns logging back off instead of leaving the master switch
+ * it captured and turns logging back off instead of leaving the capture switch
  * on with a paused scope.
  */
 export const SESSION_SCOPE_RESTORE_KEY = "sessionScopeRestore"

@@ -3,6 +3,7 @@
     "target": "ESNext",
     "module": "ESNext",
     "moduleResolution": "bundler",
+    "resolveJsonModule": true,
     "lib": ["ESNext", "DOM"],
     "jsx": "react-jsx",
     "jsxImportSource": "@opentui/solid",
@@ -16,5 +17,5 @@
     "types": ["node", "bun"]
   },
   "include": ["src", "test", "scripts"],
-  "exclude": ["src/gui.tsx", "src/gui"]
+  "exclude": ["src/gui.tsx", "src/gui", "src/debug-section.tsx"]
 }

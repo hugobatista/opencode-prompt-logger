@@ -8,6 +8,8 @@ import { promptLogApi } from "../rpc-client"
 import { errorMessage, warningLabel } from "../ui-support"
 import { CONTRACT_VERSION, type ListResponse, type StatusResponse, type UpdateSessionScopeResponse } from "../rpc"
 import type { Settings } from "../settings"
+import { PLUGIN_VERSION } from "../version"
+import { createDebugClient, type DebugInfo } from "../debug-client"
 import { isSelected, scopeLabel } from "../session-scope"
 import { toggleSessionArmed } from "../session-scope-client"
 import { detailLinesForSections } from "../detail-lines"
@@ -66,6 +68,9 @@ export function LogView(props: {
 }) {
   const [status, setStatus] = createSignal<StatusResponse>()
   const [entries, setEntries] = createSignal<readonly LogSummary[]>([])
+  const debug = createDebugClient(() => props.ctx.client)
+  const [debugInfo, setDebugInfo] = createSignal<DebugInfo>()
+  void debug.info().then(setDebugInfo)
   const [cursor, setCursor] = createSignal(0)
   const [scope, setScope] = createSignal<Scope>(
     props.initialScope ?? (props.sessionID === undefined ? "all" : "session"),
@@ -400,7 +405,7 @@ export function LogView(props: {
   async function applySessionScope(run: () => Promise<UpdateSessionScopeResponse>): Promise<void> {
     try {
       const result = await run()
-      toast(`logging: ${scopeLabel(result.sessionScope, result.settings.enabled, props.sessionID)}`, "success")
+      toast(`logging: ${scopeLabel(result.sessionScope, result.settings.capture, props.sessionID)}`, "success")
       await refreshStatus()
     } catch (cause) {
       toast(errorMessage(cause), "warning")
@@ -423,19 +428,42 @@ export function LogView(props: {
       return
     }
     const settings = current.settings
+    if (!settings.enabled) {
+      const choice = await props.ctx.ui.dialog.select<string>({
+        title: "Prompt logger settings",
+        options: [
+          { title: "Enabled", value: "enabled", description: "off", category: "General" },
+          {
+            title: "Version",
+            value: "version",
+            description: `v${PLUGIN_VERSION}`,
+            category: "About",
+            disabled: true,
+          },
+          { title: "Done", value: "done" },
+        ],
+      })
+      if (choice === "enabled") await applySettings({ ...settings, enabled: true })
+      return
+    }
     const choice = await props.ctx.ui.dialog.select<string>({
       title: "Prompt logger settings",
       options: [
         {
-          title: `Logging: ${settings.enabled ? "on" : "off"}`,
-          description:
-            "Record one assembled request per model call: system prompt, messages, agent, model and tools. Off writes nothing and keeps the viewer available.",
+          title: `Enabled: ${settings.enabled ? "on" : "off"}`,
+          description: "Turn the plugin on or off. Off hides the viewer and stops capture; the settings stay available.",
           value: "enabled",
+        },
+        {
+          title: `Capture prompts: ${settings.capture ? "on" : "off"}`,
+          description:
+            "Record one assembled request per model call: system prompt, messages, agent, model and tools. Off writes nothing and keeps the viewer and existing logs available.",
+          value: "capture",
         },
         {
           title:
             props.sessionID === undefined
-              ? `Session scope: ${scopeLabel(current.sessionScope, settings.enabled)}`
+              ? `Session scope: ${scopeLabel(current.sessionScope, settings.capture)}`
               : `Log only this session: ${isSelected(current.sessionScope, props.sessionID) ? "on" : "off"}`,
           description:
             props.sessionID === undefined
@@ -489,10 +517,33 @@ export function LogView(props: {
           value: "maintenance",
         },
         {
-          title: "Reset to defaults",
+          title: "Reset settings",
           description:
             "Restore logging, HTTP capture, the disk budget, retention, the storage directory and delete actions to their built-in defaults. Does not delete data.",
           value: "reset",
+        },
+        {
+          title: `Debug logging: ${settings.debug ? "on" : "off"}`,
+          description:
+            "Write [prompt-logger] diagnostic lines to the server log file. Never includes prompts, messages or request bodies.",
+          value: "debug",
+        },
+        {
+          title: `Log file: ${debugInfo() === undefined ? "loading…" : `${debugInfo()!.path} · ${formatBytes(debugInfo()!.bytes)}`}`,
+          description: "The debug log path and size on the server.",
+          value: "debugInfo",
+          disabled: true,
+        },
+        {
+          title: "Clear debug log",
+          description: "Remove the current debug log file.",
+          value: "debugClear",
+        },
+        {
+          title: "Version",
+          description: `v${PLUGIN_VERSION}`,
+          value: "version",
+          disabled: true,
         },
       ],
     })
@@ -500,6 +551,10 @@ export function LogView(props: {
 
     if (choice === "enabled") {
       await applySettings({ ...settings, enabled: !settings.enabled })
+      return
+    }
+    if (choice === "capture") {
+      await applySettings({ ...settings, capture: !settings.capture })
       return
     }
     if (choice === "sessionScope") {
@@ -514,7 +569,7 @@ export function LogView(props: {
           {
             title: "Log all sessions",
             description:
-              "Record every session again, subject to the master switch. The selected list is cleared; use a session panel to select one again.",
+              "Record every session again, subject to the capture switch. The selected list is cleared; use a session panel to select one again.",
             value: "all",
           },
           {
@@ -535,6 +590,23 @@ export function LogView(props: {
     }
     if (choice === "maintenance") {
       await applySettings({ ...settings, maintenance: !settings.maintenance })
+      return
+    }
+    if (choice === "debug") {
+      await applySettings({ ...settings, debug: !settings.debug })
+      return
+    }
+    if (choice === "debugInfo") {
+      const info = debugInfo()
+      await props.ctx.ui.dialog.alert({
+        title: "Debug log",
+        message: info === undefined ? "The log is not available yet." : `${info.path} · ${formatBytes(info.bytes)}`,
+      })
+      return
+    }
+    if (choice === "debugClear") {
+      await debug.clear()
+      toast("debug log cleared", "success")
       return
     }
     if (choice === "reset") {
@@ -653,7 +725,7 @@ export function LogView(props: {
         ? `show ${scope()} · type ${type()} · live ${live() ? "on" : "off"}`
         : `show ${scope()} · type ${type()} · live ${live() ? "on" : "off"}${
             filter() === "" ? "" : ` · search “${filter()}”`
-          } · logging ${scopeLabel(current?.sessionScope, settings.enabled, props.sessionID)} · http ${
+          } · logging ${scopeLabel(current?.sessionScope, settings.capture, props.sessionID)} · http ${
             settings.http ? "on" : "off"
           } · budget ${budgetLabel(settings.diskBudget)}`,
     ]
@@ -679,7 +751,7 @@ export function LogView(props: {
 
   const emptyLines = createMemo(() => {
     const current = status()
-    if (current?.settings.enabled === false) {
+    if (current?.settings.capture === false) {
       return "logging is off; enable it from the settings (c)"
     }
     const sessionScope = current?.sessionScope

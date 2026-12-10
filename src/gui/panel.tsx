@@ -441,7 +441,7 @@ export function LogPanel(props: Props) {
       )
       notify(
         "Prompt log",
-        `logging: ${scopeLabel(result.sessionScope, result.settings.enabled, props.session.id)}`,
+        `logging: ${scopeLabel(result.sessionScope, result.settings.capture, props.session.id)}`,
         "success",
       )
       setTick((value) => value + 1)
@@ -471,7 +471,7 @@ export function LogPanel(props: Props) {
     const current = status.latest
     if (current === undefined) return "waiting for the prompt logger rpc…"
     const logging =
-      current.settings.enabled === false
+      current.settings.capture === false
         ? " · logging off"
         : current.sessionScope !== undefined && current.sessionScope.mode === "only"
           ? ` · logging ${scopeLabel(current.sessionScope, true, props.session.id)}`
@@ -482,14 +482,14 @@ export function LogPanel(props: Props) {
   })
 
   /**
-   * The empty state has to explain why nothing is listed: the master switch,
+   * The empty state has to explain why nothing is listed: the capture switch,
    * a paused selection, or a selection that excludes this session. The plain
    * "no requests match" is misleading in all three cases.
    */
   function loggingHint(): string | undefined {
     const current = status.latest
     if (current === undefined) return undefined
-    if (current.settings.enabled === false) {
+    if (current.settings.capture === false) {
       return "Logging is off. Enable it in Settings, then send a prompt."
     }
     const scope = current.sessionScope
@@ -535,6 +535,10 @@ export function LogPanel(props: Props) {
 
   return (
     <div data-component="pl-panel" onKeyDown={onPanelKeyDown}>
+      <Show
+        when={status.latest?.settings.enabled !== false}
+        fallback={<div data-slot="pl-disabled">Prompt logger is disabled.</div>}
+      >
       <Show
         when={selected() !== undefined}
         fallback={
@@ -714,6 +718,7 @@ export function LogPanel(props: Props) {
             Refresh
           </ctx.ui.Button>
         </div>
+      </Show>
       </Show>
     </div>
   )

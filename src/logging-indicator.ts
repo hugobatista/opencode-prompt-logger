@@ -26,7 +26,7 @@ export type LoggingIndicator = {
 /**
  * Resolve the state for one session, or for Home when `sessionID` is omitted.
  *
- * `enabled` is the master switch. When it is on, a limited scope can still
+ * `enabled` is the capture switch. When it is on, a limited scope can still
  * exclude this session: that is `paused`, not `off`, and the distinction is
  * the reason the indicator exists.
  */

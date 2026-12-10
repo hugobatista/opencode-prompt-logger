@@ -45,7 +45,7 @@ export default Plugin.define({
     const disposePanel = ctx.ui.slot({
       append: "session.panel",
       render: (input) =>
-        input.name === PANEL_NAME ? (
+        input.name === PANEL_NAME && logging.master() ? (
           <LogView
             ctx={ctx}
             sessionID={input.sessionID}
@@ -87,6 +87,10 @@ export default Plugin.define({
             palette: true,
             slash: { name: "prompt-log" },
             run: () => {
+              if (!logging.master()) {
+                ctx.ui.toast.show({ message: "Prompt logger is disabled", variant: "info" })
+                return
+              }
               if (ctx.ui.panel.current()?.name === PANEL_NAME) {
                 ctx.ui.panel.close()
                 return
@@ -118,6 +122,10 @@ export default Plugin.define({
             palette: true,
             slash: { name: "prompt-log-only" },
             run: async () => {
+              if (!logging.master()) {
+                ctx.ui.toast.show({ message: "Prompt logger is disabled", variant: "info" })
+                return
+              }
               const route = ctx.ui.router.current()
               if (route.type !== "session") {
                 ctx.ui.toast.show({ message: "open a session to log only that session", variant: "info" })
@@ -129,7 +137,7 @@ export default Plugin.define({
                   route.sessionID,
                 )
                 ctx.ui.toast.show({
-                  message: `logging: ${scopeLabel(result.sessionScope, result.settings.enabled, route.sessionID)}`,
+                  message: `logging: ${scopeLabel(result.sessionScope, result.settings.capture, route.sessionID)}`,
                   variant: "success",
                 })
               } catch (cause) {

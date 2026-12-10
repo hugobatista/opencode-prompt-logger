@@ -4,7 +4,7 @@ import type { Context } from "@opencode/plugin/tui/context"
 import { loggingIndicator, type LoggingState } from "./logging-indicator"
 import { promptLogApi } from "./rpc-client"
 
-type Snapshot = LoggingState
+type Snapshot = LoggingState & { readonly master: boolean }
 
 /**
  * The logging state shared by the Home and session footer badges.
@@ -16,21 +16,22 @@ type Snapshot = LoggingState
  */
 export function createLoggingSnapshot(ctx: Context): {
   readonly current: () => Snapshot | undefined
+  readonly master: () => boolean
   readonly dispose: () => void
 } {
   const [snapshot, setSnapshot] = createSignal<Snapshot>()
   const api = promptLogApi(ctx.client, ctx.location)
   let disposed = false
 
-  const apply = (enabled: boolean, scope: Snapshot["scope"]): void => {
+  const apply = (master: boolean, enabled: boolean, scope: Snapshot["scope"]): void => {
     if (disposed) return
-    setSnapshot({ enabled, scope })
+    setSnapshot({ master, enabled, scope })
   }
 
   const refresh = async (): Promise<void> => {
     try {
       const status = await api.status()
-      apply(status.settings.enabled, status.sessionScope)
+      apply(status.settings.enabled, status.settings.capture, status.sessionScope)
     } catch {
       // The panel reports the full error when it opens. Keep the last known
       // state rather than flashing a misleading "off" badge.
@@ -42,7 +43,7 @@ export function createLoggingSnapshot(ctx: Context): {
   let unsubscribeSettings = () => {}
   try {
     unsubscribeSettings = api.onSettingsChanged((event) => {
-      apply(event.settings.enabled, event.sessionScope)
+      apply(event.settings.enabled, event.settings.capture, event.sessionScope)
     })
   } catch {
     // The event stream is optional; the initial status read still works.
@@ -62,6 +63,7 @@ export function createLoggingSnapshot(ctx: Context): {
 
   return {
     current: snapshot,
+    master: () => snapshot()?.master ?? false,
     dispose() {
       disposed = true
       unsubscribeSettings()
@@ -90,6 +92,7 @@ export function LoggingBadge(props: {
   }
 
   const visible = () => {
+    if (!props.snapshot()?.master) return false
     const current = indicator()
     return current !== undefined && current.tone !== "off"
   }

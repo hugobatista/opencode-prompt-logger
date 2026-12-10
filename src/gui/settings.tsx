@@ -3,6 +3,9 @@ import { Show, createEffect, createMemo, createSignal, onCleanup } from "solid-j
 import { createLatest, usePlugin } from "@opencode/plugin/gui"
 import { CONTRACT_VERSION, type UpdateSessionScopeRequest } from "../rpc"
 import type { Settings } from "../settings"
+import { PLUGIN_VERSION } from "../version"
+import { createDebugClient, type DebugInfo } from "../debug-client"
+import { DebugSection } from "../debug-section"
 import { promptLogApi } from "../rpc-client"
 import { errorMessage, warningLabel } from "../ui-support"
 import { displayText, formatBytes } from "../view-model"
@@ -23,6 +26,9 @@ export function LogSettings() {
   const ctx = usePlugin()
   const [tick, setTick] = createSignal(0)
   const [busy, setBusy] = createSignal(false)
+  const debug = createDebugClient(() => ctx.client)
+  const [debugInfo, setDebugInfo] = createSignal<DebugInfo>()
+  void debug.info().then(setDebugInfo)
 
   const api = () => promptLogApi(ctx.client)
   const source = createMemo(() => {
@@ -74,7 +80,7 @@ export function LogSettings() {
     setBusy(true)
     try {
       const result = await api().updateSessionScope(input)
-      notify("Prompt logger", `logging: ${scopeLabel(result.sessionScope, result.settings.enabled)}`, "success")
+      notify("Prompt logger", `logging: ${scopeLabel(result.sessionScope, result.settings.capture)}`, "success")
       refresh()
     } catch (cause) {
       notify("Prompt logger", errorMessage(cause), "error")
@@ -85,7 +91,7 @@ export function LogSettings() {
 
   async function resetSettings(): Promise<void> {
     const confirmed = await ctx.dialogs.confirm({
-      title: "Reset the prompt logger settings?",
+      title: "Reset settings?",
       description: "Every setting returns to its built-in default. The stored log data is kept.",
       confirm: "Reset",
       danger: true,
@@ -243,7 +249,7 @@ export function LogSettings() {
       return "This server does not expose a session scope; update the plugin to use it."
     }
     if (scope.mode === "all") {
-      return "Every session is recorded, subject to the master switch. Select a session from its prompt log panel to record only that session."
+      return "Every session is recorded, subject to the capture switch. Select a session from its prompt log panel to record only that session."
     }
     if (scope.sessions.length === 0) {
       return "Logging is paused: the scope is limited to selected sessions and none is selected. Use “Log all sessions” to resume."
@@ -270,7 +276,7 @@ export function LogSettings() {
   return (
     <ctx.ui.SettingsLayout
       title="Prompt logger"
-      description="The assembled system prompt and raw provider bodies, stored on the server."
+      description="The assembled system prompt and raw provider bodies, stored on the server. Settings are stored on the server and shared by the TUI and Desktop."
       actions={
         <ctx.ui.Button size="small" variant="ghost" onClick={refresh}>
           Refresh
@@ -278,25 +284,52 @@ export function LogSettings() {
       }
     >
       <Show when={status.error !== undefined}>
-        <div data-slot="pl-error" title={displayText(errorMessage(status.error), 800)}>
-          {displayText(errorMessage(status.error), 800)}
-        </div>
+        <ctx.ui.SettingsSection title="Connection">
+          <ctx.ui.SettingsRow
+            title="Server unavailable"
+            description={displayText(errorMessage(status.error), 800)}
+          >
+            <ctx.ui.Button size="small" onClick={refresh}>
+              Retry
+            </ctx.ui.Button>
+          </ctx.ui.SettingsRow>
+        </ctx.ui.SettingsSection>
       </Show>
 
-      <ctx.ui.SettingsSection title="Logging">
+      <ctx.ui.SettingsSection title="General">
         <ctx.ui.SettingsRow
           id="enabled"
-          title="Log model requests"
-          description="Records one row per model call with the assembled system prompt, the messages, the agent, the model and the tool names. Turning it off writes nothing; this viewer and these settings stay available."
+          title="Enabled"
+          description="Turn the plugin on or off. Off hides the viewer and stops capture; the settings stay available."
         >
           <ctx.ui.Switch
-            label="Log model requests"
+            label="Enabled"
             hideLabel
             checked={current()?.settings.enabled ?? false}
             disabled={busy() || current() === undefined}
             onChange={(checked) => patch((next) => ({ ...next, enabled: checked }))}
           />
         </ctx.ui.SettingsRow>
+        <Show when={current()?.settings.enabled !== false}>
+        <ctx.ui.SettingsRow
+          id="capture"
+          title="Capture prompts"
+          description="Record one assembled request per model call. Off writes nothing; the viewer and existing logs stay available."
+        >
+          <ctx.ui.Switch
+            label="Capture prompts"
+            hideLabel
+            checked={current()?.settings.capture ?? false}
+            disabled={busy() || current() === undefined}
+            onChange={(checked) => patch((next) => ({ ...next, capture: checked }))}
+          />
+        </ctx.ui.SettingsRow>
+        </Show>
+      </ctx.ui.SettingsSection>
+
+      <Show when={current()?.settings.enabled !== false}>
+        <>
+      <ctx.ui.SettingsSection title="Logging">
         <Show when={current()?.sessionScope !== undefined}>
           <ctx.ui.SettingsRow id="session-scope" title="Session scope" description={scopeDescription()}>
             <div data-slot="pl-row-actions">
@@ -381,15 +414,6 @@ export function LogSettings() {
             disabled={busy() || current() === undefined}
             onChange={changeRetentionSessions}
           />
-        </ctx.ui.SettingsRow>
-        <ctx.ui.SettingsRow
-          id="reset"
-          title="Reset settings"
-          description="Restores logging, HTTP capture, the disk budget, retention, the storage directory and delete actions to their built-in defaults. It does not delete any log data."
-        >
-          <ctx.ui.Button size="small" variant="neutral" disabled={busy()} onClick={() => void resetSettings()}>
-            Reset
-          </ctx.ui.Button>
         </ctx.ui.SettingsRow>
       </ctx.ui.SettingsSection>
 
@@ -505,6 +529,43 @@ export function LogSettings() {
           >
             Delete all
           </ctx.ui.Button>
+        </ctx.ui.SettingsRow>
+      </ctx.ui.SettingsSection>
+
+      <DebugSection
+        debug={() => settings()?.debug ?? false}
+        onToggle={(enabled) => {
+          const base = settings()
+          if (base !== undefined) void apply({ ...base, debug: enabled })
+        }}
+        info={debugInfo}
+        onClear={async () => {
+          await debug.clear()
+          setDebugInfo(await debug.info())
+        }}
+      />
+
+      <ctx.ui.SettingsSection title="Reset">
+        <ctx.ui.SettingsRow
+          id="reset"
+          title="Reset settings"
+          description="Restore the built-in settings, including capture, HTTP bodies, retention and the storage directory. Existing log data is kept."
+        >
+          <ctx.ui.Button size="small" variant="neutral" disabled={busy()} onClick={() => void resetSettings()}>
+            Reset
+          </ctx.ui.Button>
+        </ctx.ui.SettingsRow>
+      </ctx.ui.SettingsSection>
+        </>
+      </Show>
+
+      <ctx.ui.SettingsSection title="About">
+        <ctx.ui.SettingsRow
+          id="version"
+          title="Version"
+          description="Installed Prompt logger plugin version."
+        >
+          <span>{`v${PLUGIN_VERSION}`}</span>
         </ctx.ui.SettingsRow>
       </ctx.ui.SettingsSection>
     </ctx.ui.SettingsLayout>

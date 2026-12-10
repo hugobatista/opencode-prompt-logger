@@ -1,5 +1,7 @@
 import { statSync } from "node:fs"
 import { Plugin } from "@opencode/plugin"
+import { PromptLoggerDebugRpc } from "./debug-rpc"
+import { clearDebug, debugPath, debugSize, writeDebug } from "./debug"
 import {
   CONTEXT_KINDS,
   type WriteError,
@@ -106,6 +108,24 @@ function validSessionScopeInput(input: UpdateSessionScopeRequest): boolean {
 export default Plugin.define({
   id: "prompt-logger",
   async setup(ctx) {
+    function logError(message: string, cause: unknown): void {
+      writeDebug("error", message, cause instanceof Error ? cause.message : String(cause))
+      console.error(`[prompt-logger] ${message}`, cause)
+    }
+
+    function debugLog(enabled: boolean, message: string, details?: Record<string, unknown>): void {
+      if (!enabled) return
+      let text: string | undefined
+      if (details !== undefined) {
+        try {
+          text = JSON.stringify(details)
+        } catch {
+          text = "[unserializable details]"
+        }
+      }
+      writeDebug("debug", message, text)
+    }
+
     // The server storage is the only source of truth. The configuration file
     // registers the plugin; it does not carry settings.
     let initialSettings: Settings
@@ -116,11 +136,11 @@ export default Plugin.define({
         try {
           await ctx.storage.set(SETTINGS_KEY, initialSettings)
         } catch (error) {
-          console.error(`prompt-logger: could not persist the initial settings: ${String(error)}`)
+          logError("could not persist the initial settings", error)
         }
       }
     } catch (error) {
-      console.error(`prompt-logger: could not read settings: ${String(error)}`)
+      logError("could not read settings", error)
       initialSettings = sanitizeSettings(undefined)
     }
 
@@ -128,6 +148,12 @@ export default Plugin.define({
       initialSettings.directory === "" ? undefined : initialSettings.directory,
       ctx.location?.directory,
     )
+
+    debugLog(initialSettings.debug, "settings loaded", {
+      enabled: initialSettings.enabled,
+      http: initialSettings.http,
+      directory: initialSettings.directory,
+    })
 
     const runtime = createRuntimeState(
       initialSettings,
@@ -144,7 +170,7 @@ export default Plugin.define({
       {
         onError: (source, error) => {
           const label = source === "settings" ? "settings" : "the session scope"
-          console.error(`prompt-logger: could not read ${label}: ${String(error)}`)
+          logError(`could not read ${label}`, error)
         },
       },
     )
@@ -208,7 +234,7 @@ export default Plugin.define({
       registrations.push(
         await ctx.session.hook(kind, async (event) => {
           await runtime.refresh()
-          if (!runtime.settings.enabled) return
+          if (!runtime.settings.enabled || !runtime.settings.capture) return
           if (!sessionAllowed(runtime.scope, event.sessionID)) return
           writer.writeAssembled(kind, event)
         }),
@@ -217,7 +243,7 @@ export default Plugin.define({
     registrations.push(
       await ctx.session.hook("http.request", async (event) => {
         await runtime.refresh()
-        if (!runtime.settings.enabled || !runtime.settings.http) return
+        if (!runtime.settings.enabled || !runtime.settings.capture || !runtime.settings.http) return
         if (!sessionAllowed(runtime.scope, event.sessionID)) return
         await writer.writeHttp(event)
       }),
@@ -231,7 +257,7 @@ export default Plugin.define({
       try {
         v2Prune(root, retentionPolicy(), writer.active)
       } catch (error) {
-        console.error(`prompt-logger: retention failed: ${String(error)}`)
+        logError("retention failed", error)
       }
     }
     const initialPrune = setTimeout(() => void prune(), 5_000)
@@ -251,7 +277,7 @@ export default Plugin.define({
         await ctx.storage.set(key, value)
         return null
       } catch (error) {
-        console.error(`prompt-logger: could not persist ${label}: ${String(error)}`)
+        logError(`could not persist ${label}`, error)
         return `could not persist ${label}`
       }
     }
@@ -261,7 +287,7 @@ export default Plugin.define({
         await ctx.storage.remove(key)
         return null
       } catch (error) {
-        console.error(`prompt-logger: could not clear ${label}: ${String(error)}`)
+        logError(`could not clear ${label}`, error)
         return `could not clear ${label}`
       }
     }
@@ -270,18 +296,17 @@ export default Plugin.define({
       try {
         return parseScopeRestore(await ctx.storage.get(SESSION_SCOPE_RESTORE_KEY))
       } catch (error) {
-        console.error(`prompt-logger: could not read ${scopeRestoreLabel}: ${String(error)}`)
+        logError(`could not read ${scopeRestoreLabel}`, error)
         return undefined
       }
     }
 
     /**
-     * Undo an arm that turned logging on. The master switch goes off before the
-     * scope widens: a failure must never leave logging on with every session
-     * allowed.
+     * Undo an arm that turned capture on. Capture goes off before the scope
+     * widens: a failure must never leave logging on with every session allowed.
      */
     const restoreScopeState = async (restore: SessionScope): Promise<string | null> => {
-      const nextSettings = { ...runtime.settings, enabled: false }
+      const nextSettings = { ...runtime.settings, capture: false }
       const settingsFailure = await persist(SETTINGS_KEY, nextSettings, "settings")
       if (settingsFailure !== null) return settingsFailure
       runtime.applySettings(nextSettings)
@@ -321,7 +346,7 @@ export default Plugin.define({
       if (scopeFailure !== null) return scopeFailure
       runtime.applyScope(next)
       if (armEnables) {
-        const nextSettings = { ...runtime.settings, enabled: true }
+        const nextSettings = { ...runtime.settings, capture: true }
         const settingsFailure = await persist(SETTINGS_KEY, nextSettings, "settings")
         if (settingsFailure !== null) return settingsFailure
         runtime.applySettings(nextSettings)
@@ -437,39 +462,48 @@ export default Plugin.define({
           const request = (input as { settings?: unknown }).settings
           if (!isValidSettings(request)) return context.error("bad_request", "invalid settings", {}) as never
           const next = sanitizeSettings(request)
-          // Another location may have changed the master switch since this
-          // location last read it; use the current value for the prune decision.
+          // Another location may have changed capture since this location last
+          // read it; use the current value for the prune decision.
           await runtime.refresh(true)
-          const wasEnabled = runtime.settings.enabled
-          // An explicit master-switch change is the user's decision: a later
-          // disarm must not undo it. Clear the marker before writing settings,
-          // so a failed removal leaves both the storage and the marker intact.
-          if (next.enabled !== wasEnabled) {
+          const wasCapturing = runtime.settings.capture
+          // An explicit capture change is the user's decision: a later disarm
+          // must not undo it. Clear the marker before writing settings, so a
+          // failed removal leaves both the storage and the marker intact.
+          if (next.capture !== wasCapturing) {
             const clearFailure = await clearStored(SESSION_SCOPE_RESTORE_KEY, scopeRestoreLabel)
             if (clearFailure !== null) return context.error("io", clearFailure, {}) as never
           }
           const persistFailure = await persist(SETTINGS_KEY, next, "settings")
           if (persistFailure !== null) return context.error("io", persistFailure, {}) as never
           runtime.applySettings(next)
-          if (!wasEnabled && next.enabled) void prune()
+          debugLog(next.debug, "settings saved", {
+            enabled: next.enabled,
+            capture: next.capture,
+            http: next.http,
+            diskBudget: next.diskBudget,
+            retentionMaxAgeDays: next.retentionMaxAgeDays,
+            retentionMaxSessions: next.retentionMaxSessions,
+          })
+          if (!wasCapturing && next.capture) void prune()
           await emitSettings()
           return { settings: runtime.settings, sessionScope: runtime.scope }
         },
 
         resetSettings: async (_input, context): Promise<SettingsResponse> => {
+          debugLog(runtime.settings.debug, "settings reset")
           const next = defaultSettings()
           try {
             await ctx.storage.set(SETTINGS_KEY, next)
             await ctx.storage.remove(SESSION_SCOPE_KEY)
             await ctx.storage.remove(SESSION_SCOPE_RESTORE_KEY)
           } catch (error) {
-            console.error(`prompt-logger: could not reset settings: ${String(error)}`)
+            logError("could not reset settings", error)
             return context.error("io", "could not reset settings", {}) as never
           }
-          const wasEnabled = runtime.settings.enabled
+          const wasCapturing = runtime.settings.capture
           runtime.applySettings(next)
           runtime.applyScope(emptySessionScope())
-          if (!wasEnabled && next.enabled) void prune()
+          if (!wasCapturing && next.capture) void prune()
           await emitSettings()
           return { settings: runtime.settings, sessionScope: runtime.scope }
         },
@@ -479,15 +513,15 @@ export default Plugin.define({
           if (!validSessionScopeInput(request)) {
             return context.error("bad_request", "invalid session scope", {}) as never
           }
-          // The scope and the master switch may have been changed elsewhere;
+          // The scope and the capture switch may have been changed elsewhere;
           // compute the transition from the current state, not a stale copy.
           await runtime.refresh(true)
           const previousScope = runtime.scope
-          const wasEnabled = runtime.settings.enabled
+          const wasCapturing = runtime.settings.capture
           const next = changeSessionScope(previousScope, request)
 
           // Only the disarm that empties the selection can undo an arm. The
-          // marker implies the master switch was off before that arm; a disarm
+          // marker implies the capture switch was off before that arm; a disarm
           // with logging already on keeps the documented pause instead.
           const restore =
             request.action === "disarm" && next.mode === "only" && next.sessions.length === 0
@@ -496,20 +530,37 @@ export default Plugin.define({
           const failure =
             restore !== undefined
               ? await restoreScopeState(restore)
-              : await advanceScopeState(request, previousScope, next, wasEnabled)
+              : await advanceScopeState(request, previousScope, next, wasCapturing)
           if (failure !== null) return context.error("io", failure, {}) as never
 
-          if (!wasEnabled && runtime.settings.enabled) void prune()
+          if (!wasCapturing && runtime.settings.capture) void prune()
           await emitSettings()
           return { sessionScope: runtime.scope, settings: runtime.settings }
         },
       })
       .catch((error: unknown) => {
-        console.error(`prompt-logger: could not register the viewer rpc: ${String(error)}`)
+        logError("could not register the viewer rpc", error)
         return null
       })
 
     if (registration !== null) events = registration.events as unknown as EventSink
+
+    await ctx.rpc.register(PromptLoggerDebugRpc, {
+      info: async () => ({ path: debugPath(), bytes: debugSize() }),
+      write: async (input) => {
+        const value = input as { level?: unknown; message?: unknown; details?: unknown }
+        if (value.level === "debug" || value.level === "warn" || value.level === "error") {
+          if (typeof value.message === "string") {
+            writeDebug(value.level, value.message, typeof value.details === "string" ? value.details : undefined)
+          }
+        }
+        return {}
+      },
+      clear: async () => {
+        clearDebug()
+        return {}
+      },
+    })
 
     return async () => {
       if (notifyTimer !== null) {

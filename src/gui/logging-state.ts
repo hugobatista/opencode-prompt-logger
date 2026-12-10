@@ -17,10 +17,10 @@ export type LoggingSource = {
  * polling; settings changes arrive through `settingsChanged`.
  */
 export function createLoggingState(source: () => LoggingSource | undefined): {
-  readonly state: () => LoggingState | undefined
+  readonly state: () => (LoggingState & { readonly master: boolean }) | undefined
   readonly unavailable: () => boolean
 } {
-  const [state, setState] = createSignal<LoggingState>()
+  const [state, setState] = createSignal<LoggingState & { readonly master: boolean }>()
   const [unavailable, setUnavailable] = createSignal(false)
 
   createEffect(() => {
@@ -40,7 +40,7 @@ export function createLoggingState(source: () => LoggingSource | undefined): {
       .status(controller.signal)
       .then((result) => {
         if (controller.signal.aborted) return
-        setState({ enabled: result.settings.enabled, scope: result.sessionScope })
+        setState({ master: result.settings.enabled, enabled: result.settings.capture, scope: result.sessionScope })
       })
       .catch(() => {
         if (!controller.signal.aborted) setUnavailable(true)
@@ -51,7 +51,7 @@ export function createLoggingState(source: () => LoggingSource | undefined): {
       unsubscribe = api.onSettingsChanged((event) => {
         if (controller.signal.aborted) return
         setUnavailable(false)
-        setState({ enabled: event.settings.enabled, scope: event.sessionScope })
+        setState({ master: event.settings.enabled, enabled: event.settings.capture, scope: event.sessionScope })
       }, controller.signal)
     } catch {
       // The event stream is optional; the initial status read still works.

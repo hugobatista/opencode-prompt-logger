@@ -10,6 +10,7 @@
   "include": [
     "src/gui.tsx",
     "src/gui/**/*",
+    "src/debug-section.tsx",
     "src/rpc.ts",
     "src/rpc-client.ts",
     "src/settings.ts",

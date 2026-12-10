@@ -145,7 +145,7 @@ export type UpdateSessionScopeRequest = SessionScopeChange
 
 export type UpdateSessionScopeResponse = {
   readonly sessionScope: SessionScope
-  /** Selecting a session while logging is off turns the master switch on. */
+  /** Selecting a session while logging is off turns the capture switch on. */
   readonly settings: Settings
 }
 
@@ -230,21 +230,25 @@ const settingsSchema = {
   type: "object",
   properties: {
     enabled: { type: "boolean" },
+    capture: { type: "boolean" },
     http: { type: "boolean" },
     diskBudget: { type: "number", minimum: 0, maximum: MAX_SETTINGS_DISK_BUDGET },
     retentionMaxAgeDays: { type: "number", minimum: 0, maximum: MAX_SETTINGS_RETENTION_DAYS },
     retentionMaxSessions: { type: "number", minimum: 0, maximum: MAX_SETTINGS_RETENTION_SESSIONS },
     directory: { type: "string", maxLength: MAX_SETTINGS_DIRECTORY },
     maintenance: { type: "boolean" },
+    debug: { type: "boolean" },
   },
   required: [
     "enabled",
+    "capture",
     "http",
     "diskBudget",
     "retentionMaxAgeDays",
     "retentionMaxSessions",
     "directory",
     "maintenance",
+    "debug",
   ],
   additionalProperties: false,
 } as const

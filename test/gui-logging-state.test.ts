@@ -3,7 +3,7 @@ import { createRoot } from "solid-js"
 import { createLoggingState } from "../src/gui/logging-state"
 
 type SettingsEvent = {
-  readonly settings: { readonly enabled: boolean }
+  readonly settings: { readonly enabled: boolean; readonly capture: boolean }
   readonly sessionScope: { readonly mode: "all" | "only"; readonly sessions: readonly string[]; readonly max: number }
 }
 
@@ -14,7 +14,7 @@ describe("createLoggingState", () => {
     const client = {
       rpc: () => ({
         status: async () => ({
-          settings: { enabled: true },
+          settings: { enabled: true, capture: true },
           sessionScope: { mode: "all", sessions: [], max: 50 },
         }),
         events: {
@@ -40,11 +40,12 @@ describe("createLoggingState", () => {
 
     settingsHandler?.({
       data: {
-        settings: { enabled: false },
+        settings: { enabled: true, capture: false },
         sessionScope: { mode: "only", sessions: ["ses_a"], max: 50 },
       },
     })
     expect(state.state()).toEqual({
+      master: true,
       enabled: false,
       scope: { mode: "only", sessions: ["ses_a"], max: 50 },
     })

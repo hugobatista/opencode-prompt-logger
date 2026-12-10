@@ -15,16 +15,30 @@ describe("settings", () => {
   test("defaults are complete and every call returns a fresh copy", () => {
     expect(DEFAULT_SETTINGS).toEqual({
       enabled: true,
+      capture: true,
       http: false,
       diskBudget: 256 * 1024 * 1024,
       retentionMaxAgeDays: 30,
       retentionMaxSessions: 200,
       directory: "",
       maintenance: true,
+      debug: false,
     })
     const first = defaultSettings() as { enabled: boolean }
     first.enabled = false
     expect(defaultSettings().enabled).toBe(true)
+  })
+
+  test("migrates the old enabled flag to capture and turns the master on", () => {
+    const settings = sanitizeSettings({ enabled: false })
+    expect(settings.enabled).toBe(true)
+    expect(settings.capture).toBe(false)
+  })
+
+  test("keeps the master and capture independent in the new shape", () => {
+    const settings = sanitizeSettings({ enabled: false, capture: true })
+    expect(settings.enabled).toBe(false)
+    expect(settings.capture).toBe(true)
   })
 
   test("sanitizes stored values field by field", () => {
@@ -42,13 +56,15 @@ describe("settings", () => {
         maintenance: false,
       }),
     ).toEqual({
-      enabled: false,
+      enabled: true,
+      capture: false,
       http: true,
       diskBudget: 1024,
       retentionMaxAgeDays: 0,
       retentionMaxSessions: 50,
       directory: "~/logs",
       maintenance: false,
+      debug: false,
     })
 
     expect(
@@ -65,6 +81,8 @@ describe("settings", () => {
   })
 
   test("clamps and floors stored values to the same bounds as the RPC schema", () => {
+    expect(sanitizeSettings({ debug: true }).debug).toBe(true)
+    expect(sanitizeSettings({ debug: "yes" }).debug).toBe(false)
     expect(sanitizeSettings({ diskBudget: Number.MAX_SAFE_INTEGER }).diskBudget).toBe(
       MAX_SETTINGS_DISK_BUDGET,
     )
