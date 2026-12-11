@@ -63,7 +63,9 @@ jobs:
         run: bun install --frozen-lockfile
 
       - name: Install host SDK
-        run: bash scripts/host-sdk.sh "${{ steps.host.outputs.opencode }}"
+        env:
+          OPENCODE_VERSION: ${{ steps.host.outputs.opencode }}
+        run: bash scripts/host-sdk.sh "$OPENCODE_VERSION"
 
       - name: Type check
         run: bun run typecheck
@@ -116,7 +118,9 @@ jobs:
         run: bun install --frozen-lockfile
 
       - name: Install host SDK
-        run: bash scripts/host-sdk.sh "${{ steps.host.outputs.opencode }}"
+        env:
+          OPENCODE_VERSION: ${{ steps.host.outputs.opencode }}
+        run: bash scripts/host-sdk.sh "$OPENCODE_VERSION"
 
       # The TUI and desktop bundle tests evaluate the published artifacts, so
       # the build runs before the suite.
