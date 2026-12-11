@@ -54,8 +54,10 @@ jobs:
           bun-version: ${{ steps.host.outputs.bun }}
 
       - name: Record toolchain
+        env:
+          OPENCODE_VERSION: ${{ steps.host.outputs.opencode }}
         run: |
-          echo "OpenCode ${{ steps.host.outputs.opencode }} / Bun $(bun --version)" >> "$GITHUB_STEP_SUMMARY"
+          echo "OpenCode $OPENCODE_VERSION / Bun $(bun --version)" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
@@ -105,8 +107,10 @@ jobs:
           node-version: '24'
 
       - name: Record toolchain
+        env:
+          OPENCODE_VERSION: ${{ steps.host.outputs.opencode }}
         run: |
-          echo "OpenCode ${{ steps.host.outputs.opencode }} / Bun $(bun --version)" >> "$GITHUB_STEP_SUMMARY"
+          echo "OpenCode $OPENCODE_VERSION / Bun $(bun --version)" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
