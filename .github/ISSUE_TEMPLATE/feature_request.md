@@ -1,27 +1,27 @@
 ---
 name: 💡 Feature request
-about: Suggest an idea for this project
-title: "[FEAT]: "
+about: Suggest an idea or enhancement for this project
+title: "[FEATURE]: "
 labels: [enhancement]
 assignees: ''
 ---
 
-## Checklist
+## Summary
 
-- [ ] I have searched **existing issues** to make sure this feature hasn't already been requested.
+Briefly describe the feature you'd like to see.
 
-## Problem
+## Motivation
 
-Is your feature request related to a problem? Describe it clearly.
+Why is this feature important? What problem does it solve?
 
-## Proposed solution
+## Proposed Solution
 
-Describe what you want to happen.
+How would this feature work? Describe any ideas you have.
 
-## Alternatives considered
+## Alternatives
 
-Any alternative solutions or workarounds you have considered.
+Have you considered any alternatives?
 
 ## Additional Context
 
-Add any other context, examples, or references here.
+Add screenshots, mockups, or examples if relevant.

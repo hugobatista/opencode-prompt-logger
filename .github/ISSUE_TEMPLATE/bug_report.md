@@ -30,4 +30,4 @@ If applicable, add screenshots, logs, or files to help explain your problem.
 
 ## Additional Context
 
-Add any other context about the problem here (OS, OpenCode version, config options, etc.).
+Add any other context about the problem here (OS, runtime version, etc.).
