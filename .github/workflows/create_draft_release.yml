@@ -53,6 +53,11 @@ jobs:
           echo "Invalid version: $version" >&2
           exit 1
         fi
+        manifest_version=$(sed -n 's/^version = "\(.*\)"$/\1/p' gui/plugin.toml | head -n 1)
+        if [ "$manifest_version" != "$version" ]; then
+          echo "gui/plugin.toml version ($manifest_version) does not match package.json ($version)" >&2
+          exit 1
+        fi
         printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
 
     #validates that the version is a valid semver

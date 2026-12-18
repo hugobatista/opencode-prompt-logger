@@ -6,6 +6,11 @@ on:
     paths:
       - '**.ts'
       - '**.tsx'
+      - 'gui/**'
+      - 'server/**'
+      - 'tui/**'
+      - 'protocol/**'
+      - 'scripts/**'
       - 'test/**'
       - 'package.json'
       - 'bun.lock'
@@ -122,7 +127,7 @@ jobs:
           OPENCODE_VERSION: ${{ steps.host.outputs.opencode }}
         run: bash scripts/host-sdk.sh "$OPENCODE_VERSION"
 
-      # The TUI and desktop bundle tests evaluate the published artifacts, so
+      # The TUI and host-resolver tests evaluate the published artifacts, so
       # the build runs before the suite.
       - name: Build
         run: bun run build
@@ -138,3 +143,64 @@ jobs:
 
       - name: Check the performance budgets
         run: bun run bench --budget --size 30
+
+  compat:
+    name: compat (OpenCode 2.6.0)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Echo current date and time
+        id: datetime
+        run: |
+          echo "datetime: $(date '+%Y-%m-%d %H:%M:%S')"
+
+      - name: Checkout Code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+
+      - name: Resolve minimum host toolchain
+        id: host
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/host-bun.sh v2.6.0
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: ${{ steps.host.outputs.bun }}
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+
+      - name: Record toolchain
+        env:
+          OPENCODE_VERSION: ${{ steps.host.outputs.opencode }}
+        run: |
+          echo "OpenCode $OPENCODE_VERSION / Bun $(bun --version)" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Install minimum host SDK
+        env:
+          OPENCODE_VERSION: ${{ steps.host.outputs.opencode }}
+        run: bash scripts/host-sdk.sh "$OPENCODE_VERSION"
+
+      - name: Type check
+        run: bun run typecheck
+
+      - name: Build
+        run: bun run build
+
+      - name: Run tests
+        run: bun test
+
+      - name: Check the package
+        run: bun run check:package
+
+      - name: Check the package tarball
+        run: bun run check:tarball

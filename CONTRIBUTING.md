@@ -22,11 +22,13 @@ PRs that are too large to review efficiently will be asked to be split.
 
 - **Bun** (installed globally) — see [bun.sh](https://bun.sh)
 
-CI does not pin Bun. It reads the Bun version embedded in the latest stable
-OpenCode release and uses it for install, build and tests. The lint and test
-jobs also install the matching `@opencode/plugin`/`@opencode/theme` versions on
-top of the locked baseline. Run `bun run check:host` to compare your local Bun
-with the host.
+CI reads the Bun and OpenCode versions from the latest stable 2.6 host release
+for the main jobs, and also runs a minimum-host compatibility job against
+OpenCode `2.6.0`. It installs the matching `@opencode/plugin`/`@opencode/theme`
+versions on top of the locked baseline. Run `bun run check:host` to compare your
+local Bun with the latest host. The Desktop GUI is a zero-build Psychoscript
+folder under `gui/`; the server, TUI and protocol code live under `server/`,
+`tui/` and `protocol/`. Keep shared pure logic in `gui/lib/`.
 
 ## Getting Started
 
@@ -47,10 +49,11 @@ with the host.
    ```
 5. **Make your changes** and validate before pushing:
    ```bash
-   bun run typecheck
-   bun run build       # the TUI and desktop bundle tests need dist/
+   bun run typecheck   # root and gui/ programs are checked separately
+   bun run build       # the TUI and host-resolver tests need dist/
    bun test
    bun run check:package
+   bun run check:tarball
    ```
 6. **Push and open a PR** against the `main` branch, filling in the PR template completely.
 
@@ -67,9 +70,10 @@ bun run bench --budget --size 30
 npm pack --dry-run
 ```
 
-Inspect the pack list (`dist/`, `README.md`, `LICENSE` only). Scan for secrets
-before `npm publish` — the test fixtures and the docs must not contain real
-prompts.
+Inspect the pack list (`dist/`, `gui/`, `README.md`, `LICENSE` only). Keep
+`package.json` and `gui/plugin.toml` versions equal; the `0.3.0` release is the
+frozen legacy GUI release for OpenCode `<2.6`. Scan for secrets before
+`npm publish` — the test fixtures and the docs must not contain real prompts.
 
 ## Response Time Expectations
 

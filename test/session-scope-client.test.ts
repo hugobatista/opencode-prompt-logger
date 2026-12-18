@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
-import type { PromptLogApi } from "../src/rpc-client"
-import type { SessionScope } from "../src/session-scope"
-import { toggleSessionArmed } from "../src/session-scope-client"
+import type { PromptLogApi } from "../protocol/rpc-client"
+import type { SessionScope } from "../gui/lib/session-scope"
+import { toggleSessionArmed } from "../gui/lib/session-scope-client"
 
 const SETTINGS = {
   enabled: true,

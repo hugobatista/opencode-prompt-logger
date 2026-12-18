@@ -11,7 +11,7 @@
 import { mkdtempSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
-import { createV2Writer } from "../src/log/v2"
+import { createV2Writer } from "../server/log/v2"
 
 const args = process.argv.slice(2)
 const directoryArg = args.indexOf("--directory")

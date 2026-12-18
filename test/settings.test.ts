@@ -9,7 +9,7 @@ import {
   pickSettings,
   sanitizeSettings,
   settingsFromEnvelope,
-} from "../src/settings"
+} from "../gui/lib/settings"
 
 describe("settings", () => {
   test("defaults are complete and every call returns a fresh copy", () => {

@@ -13,7 +13,7 @@ import {
   scopeLabel,
   serializeSessionScope,
   sessionAllowed,
-} from "../src/session-scope"
+} from "../gui/lib/session-scope"
 
 describe("session scope", () => {
   test("defaults to logging every session", () => {

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { sanitizeTerminal, sanitizeTerminalInfo } from "../src/log/sanitize"
+import { createSanitizedReader, sanitizeTerminal, sanitizeTerminalInfo } from "../gui/lib/log/sanitize"
 
 describe("sanitizeTerminal", () => {
   test("strips colour and cursor sequences", () => {
@@ -66,5 +66,19 @@ describe("sanitizeTerminal", () => {
     const input = "\x1b[31mhello\x1b[0m\u202e world\r\n"
     const once = sanitizeTerminal(input)
     expect(sanitizeTerminal(once)).toBe(once)
+  })
+
+  test("streams sanitized chunks without splitting controls or surrogate pairs", () => {
+    const input = `\x1b[31mred\x1b[0m\r\nemoji 😀 and \x1b]0;title\x07text\u202e end`
+    const reader = createSanitizedReader(input)
+    const parts: string[] = []
+    for (;;) {
+      const chunk = reader.next(4)
+      expect(chunk.text).not.toContain("\x1b")
+      expect(chunk.text).not.toContain("\u202e")
+      parts.push(chunk.text)
+      if (chunk.done) break
+    }
+    expect(parts.join("")).toBe(sanitizeTerminal(input))
   })
 })

@@ -224,6 +224,13 @@ creates no store directory, and it writes nothing. The viewer RPC remains
 available, so the same switch turns logging back on. The setting is stored in the
 plugin storage and needs no restart.
 
+**Desktop GUI trust.** The GUI requests the `server-write` capability and asks
+for approval the first time it runs. Approval is tied to the `gui/` folder hash,
+so changing GUI files asks again. Turn the GUI off or reload it in
+**Settings → Extensions → Plugins**, or remove the package with
+`opencode plugin remove opencode-prompt-logger`; see
+[Desktop GUI and trust](desktop.md).
+
 **2. The plugin ID in `plugins`.** OpenCode processes `plugins` entries in order,
 and an ID prefixed with `-` disables everything registered so far. The line
 therefore has to come **after** the package entry:

@@ -3,17 +3,20 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs
 import { gzipSync } from "node:zlib"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import plugin from "../src/index"
-import { DEFAULT_SETTINGS, type Settings } from "../src/settings"
-import { MAX_FULL_RECORD_BYTES } from "../src/log/limits"
+import plugin from "../server/index"
+import { DEFAULT_SETTINGS, type Settings } from "../gui/lib/settings"
+import { MAX_FULL_RECORD_BYTES, SECTION_CHUNK_CHARS } from "../gui/lib/log/limits"
 import {
   CONTRACT_VERSION,
+  type ChunkResponse,
   type ListResponse,
+  type SectionsResponse,
   type SettingsResponse,
   type StatusResponse,
-} from "../src/rpc"
-import { invalidateV2, v2SessionDir } from "../src/log/v2"
-import { SESSION_SCOPE_RESTORE_KEY } from "../src/session-scope"
+} from "../protocol/rpc"
+import { invalidateV2, v2SessionDir } from "../server/log/v2"
+import { PLUGIN_VERSION } from "../protocol/version"
+import { SESSION_SCOPE_RESTORE_KEY } from "../gui/lib/session-scope"
 
 type Event = Record<string, unknown>
 type Callback = (event: Event) => Promise<void> | void
@@ -135,6 +138,12 @@ describe("prompt-logger plugin", () => {
   test("registers one hook per model request kind plus the HTTP hook", async () => {
     const harness = await createHarness({ directory: storeOf("hooks") })
     expect(harness.names).toEqual(["context", "compaction", "generate", "title", "http.request"])
+    await harness.cleanup()
+  })
+
+  test("reports the installed package version through the version rpc", async () => {
+    const harness = await createHarness({ directory: storeOf("version-rpc") })
+    expect(await harness.call("version")).toEqual({ version: PLUGIN_VERSION })
     await harness.cleanup()
   })
 
@@ -372,6 +381,53 @@ describe("prompt-logger plugin", () => {
       matches: readonly { snippet: string }[]
     }
     expect(found.matches.length).toBeGreaterThan(0)
+    await harness.cleanup()
+  })
+
+  test("serves bounded detail previews and chunks without sending the record", async () => {
+    const store = storeOf("bounded-detail")
+    const harness = await createHarness({ directory: store, http: true })
+    const content = `${"é".repeat(40_000)}-tail-marker`
+    await harness.run("context", {
+      ...contextEvent("ses_detail"),
+      messages: [
+        { role: "user", content },
+        { role: "assistant", content: "plain answer" },
+      ],
+    })
+
+    const page = await waitList(harness, { sessionID: "ses_detail" })
+    const key = page.entries[0]?.key
+    expect(key).toBeString()
+
+    const detail = (await harness.call("sections", { key })) as SectionsResponse & { record?: unknown }
+    expect(detail.record).toBeUndefined()
+    expect(detail.sections.some((section) => section.title === "Metadata")).toBe(true)
+    const raw = detail.sections.find((section) => section.title.startsWith("Messages (raw preview)"))
+    expect(raw?.expandable).toBe(true)
+    expect(raw?.text.length).toBeLessThan(17 * 1024)
+
+    const sectionIndex = detail.sections.findIndex((section) => section.title.startsWith("Messages (raw preview)"))
+    expect(sectionIndex).toBeGreaterThanOrEqual(0)
+    const sectionParts: string[] = []
+    for (let chunk = 0; chunk < 100; chunk += 1) {
+      const part = (await harness.call("chunk", { key, section: sectionIndex, chunk })) as ChunkResponse
+      expect(part.text.length).toBeLessThanOrEqual(SECTION_CHUNK_CHARS + 6)
+      sectionParts.push(part.text)
+      if (part.done) break
+    }
+    expect(sectionParts.join("")).toContain("-tail-marker")
+
+    const full = (await harness.call("read", { key, maxBytes: MAX_FULL_RECORD_BYTES })) as {
+      record: Record<string, unknown>
+    }
+    const copyParts: string[] = []
+    for (let chunk = 0; chunk < 100; chunk += 1) {
+      const part = (await harness.call("chunk", { key, chunk })) as ChunkResponse
+      copyParts.push(part.text)
+      if (part.done) break
+    }
+    expect(copyParts.join("")).toBe(JSON.stringify(full.record, null, 2))
     await harness.cleanup()
   })
 
