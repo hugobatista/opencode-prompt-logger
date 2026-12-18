@@ -20,7 +20,11 @@ opencode plugin add opencode-prompt-logger
 ```
 
 Or add `"opencode-prompt-logger"` to `plugins` in `opencode.json(c)`. Requires
-OpenCode **2.4.3 or newer**. Works on Windows, macOS and Linux.
+OpenCode **2.6.0 or newer** (OpenCode Desktop **2.6+** for the GUI). Works on
+Windows, macOS and Linux.
+
+On OpenCode **<2.6**, use the last legacy GUI release,
+`opencode-prompt-logger@0.3.0`; the 2.6 line does not ship a legacy `.cjs` GUI.
 
 ## Quick start
 
@@ -59,9 +63,11 @@ the model actually received.
 
 ## One log, two surfaces
 
-The package ships the server plugin, a TUI panel and an experimental OpenCode
-Desktop panel. Both clients read the same server RPC, so they work against a
-local or a remote server.
+The package ships the server plugin, a TUI panel and an OpenCode Desktop 2.6
+Psychoscript panel. Both viewers read the same server RPC; the TUI works against
+a local or a remote server. The Desktop GUI is loaded by the local Desktop
+sidecar, so a plugin installed only on a remote server still provides the server
+and TUI parts there, but no Desktop GUI on that remote session.
 
 ### OpenCode Desktop
 
@@ -87,6 +93,47 @@ or credentials. The file is capped at 1 MiB and rotated to `debug.log.1`.
 The Desktop Debug section shows `path · size`, copies or reveals the server-side
 file and can clear it; the TUI dialog shows the same path and size. Errors are
 written even when debug logging is off.
+
+### Breaking change in 0.4.0
+
+OpenCode Desktop 2.6 loads GUI plugins from a zero-build Psychoscript folder
+(`gui/plugin.toml`), not from the old CommonJS bundle. The 0.4.0 release requires
+OpenCode **2.6.0 or newer** and has no 2.5-compatible GUI. If you use OpenCode
+**<2.6**, pin `opencode-prompt-logger@0.3.0`, which stays the frozen legacy
+release. The server, TUI, RPC contracts, settings and stored data format are
+unchanged.
+
+### Upgrading from the legacy GUI
+
+OpenCode's background service caches package entrypoints from `package.json` at
+startup. After installing a release that changes `exports` or the GUI target
+(notably 0.3.0 CJS → 0.4.0 `gui/plugin.toml`), restart the service —
+`opencode service restart`, or stop and start the service/app — not only the
+Desktop window. If the cache is stale, the logs show
+`Unsupported ./gui-experimental target` or
+`ignoring invalid ./gui-experimental export` pointing at the old
+`dist/gui-experimental.cjs` file.
+
+### Desktop trust and permissions
+
+`gui/plugin.toml` requests the **`server-write`** capability. It allows the GUI
+to call the server plugin's RPC methods through `Server.RpcAsync`, including the
+mutating methods that save settings, clear debug logs and delete stored logs;
+without it the viewer could not read or change the server-side store. No other
+privileged capability is requested.
+
+Before the GUI first runs, OpenCode Desktop shows a trust prompt listing the
+plugin's folder provenance and every requested capability. Approval is tied to
+the SHA-256 hash of the GUI folder's files, so editing files under `gui/` asks
+for approval again. Turn the GUI off or reload it in
+**Settings → Extensions → Plugins**; to remove the package, use
+`opencode plugin remove opencode-prompt-logger` or remove its `opencode.json(c)`
+entry. The server and TUI parts can be managed separately in `opencode.json(c)`.
+The Desktop GUI loads only from a local sidecar; remote servers keep serving
+their server/TUI parts without a Desktop GUI.
+
+See [Desktop GUI and trust](https://github.com/hugobatista/opencode-prompt-logger/blob/main/docs/desktop.md)
+for the Psychoscript layout, trust details and differences from the legacy GUI.
 
 ### Breaking change in 0.3.0
 
@@ -147,11 +194,13 @@ reads recording, paused by a limited scope, or off.
 | Page                               | What it covers                                                         |
 | ---------------------------------- | ---------------------------------------------------------------------- |
 | [Using the prompt log][usage]      | TUI keys, desktop panel, search, status indicators                     |
+| [Desktop GUI and trust][desktop]   | Psychoscript folder, capabilities, trust prompt, remote behaviour      |
 | [Configuration and safety][config] | Settings, retention, disk usage, sensitive data, disable and uninstall |
 | [How it works][internals]          | Capture hooks, storage format, RPC, analysis recipes, performance      |
 | [Development][development]         | Build, test, verify, desktop troubleshooting, release                  |
 
 [usage]: https://github.com/hugobatista/opencode-prompt-logger/blob/main/docs/usage.md
+[desktop]: https://github.com/hugobatista/opencode-prompt-logger/blob/main/docs/desktop.md
 [config]: https://github.com/hugobatista/opencode-prompt-logger/blob/main/docs/configuration.md
 [internals]: https://github.com/hugobatista/opencode-prompt-logger/blob/main/docs/internals.md
 [development]: https://github.com/hugobatista/opencode-prompt-logger/blob/main/docs/development.md
@@ -165,12 +214,13 @@ reads recording, paused by a limited scope, or off.
 
 ## Requirements
 
-- **OpenCode 2.4.3 or newer.** The viewer uses the plugin RPC and the TUI/desktop
-  plugin APIs added in 2.4.
+- **OpenCode 2.6.0 or newer.** The Desktop GUI uses the zero-build Psychoscript
+  API; the server and TUI use the plugin RPC and TUI APIs. For OpenCode `<2.6`,
+  pin the frozen legacy release `opencode-prompt-logger@0.3.0`.
 - **Windows, macOS or Linux.** The default store follows the state directory of
   your OS.
-- **OpenCode Desktop is optional.** Its GUI plugin API is experimental; the TUI
-  panel and the store work without it.
+- **OpenCode Desktop 2.6+ is optional.** Its GUI plugin API is experimental and
+  loads from the local sidecar only; the TUI panel and the store work without it.
 - **Nothing else at runtime.** Bun is only needed to develop the plugin.
 
 ## License

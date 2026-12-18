@@ -14,8 +14,8 @@ import {
   v2Search,
   v2SessionDir,
   v2Status,
-} from "../src/log/v2"
-import { MAX_FULL_RECORD_BYTES } from "../src/log/limits"
+} from "../server/log/v2"
+import { MAX_FULL_RECORD_BYTES } from "../gui/lib/log/limits"
 
 const ROOT = mkdtempSync(join(tmpdir(), "prompt-logger-v2-"))
 

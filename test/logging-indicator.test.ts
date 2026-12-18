@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
-import { loggingIndicator, type LoggingState } from "../src/logging-indicator"
-import { emptySessionScope, onlySession, type SessionScope } from "../src/session-scope"
+import { loggingIndicator, type LoggingState } from "../gui/lib/logging-indicator"
+import { emptySessionScope, onlySession, type SessionScope } from "../gui/lib/session-scope"
 
 const ALL: SessionScope = emptySessionScope()
 const ONLY_THIS: SessionScope = onlySession(ALL, "ses_this")

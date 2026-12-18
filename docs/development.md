@@ -2,12 +2,14 @@
 
 ## Requirements
 
-- **OpenCode 2.4.3 or newer.** The viewer uses the RPC and TUI plugin APIs added
-  in 2.4. V1 plugin implementations do not run in V2.
+- **OpenCode 2.6.0 or newer.** The Desktop GUI targets contract `1.21` in the
+  2.6 zero-build Psychoscript runtime; the server and TUI use the RPC and TUI
+  plugin APIs. The last legacy release is `opencode-prompt-logger@0.3.0` for
+  OpenCode `<2.6`.
 - **Windows, macOS, and Linux.** The default store path follows the state
   directory of your OS; nothing in the plugin is POSIX-specific.
-- **OpenCode Desktop** is optional; its GUI plugin API is experimental. The TUI
-  panel works without it.
+- **OpenCode Desktop 2.6+** is optional; its GUI plugin API is experimental and
+  loads from the local sidecar only. The TUI panel works without it.
 - Nothing else at runtime. [Bun](https://bun.sh) is needed to develop the plugin,
   not to use it. `jq` is only needed for the analysis examples.
 
@@ -35,95 +37,121 @@ After configuring a fresh install, restart OpenCode and check:
    `Esc` closes it. Press `e` on a long section to expand it; press `Shift+E` when
    the request itself is truncated at 2 MB. The settings dialog (`c`) edits the
    stored settings; **Reset** restores the built-in defaults.
-9. In Desktop, the session-header **Prompt log** button, the **Prompt log** side
-   tab, the **+** menu and the palette command all open the panel; the **Prompt
-   logger** settings page shows the path, size, cache, warnings and delete
-   actions. The palette commands work on Home without a session. If the desktop
-   GUI API is not available in your app version, the TUI panel and the store are
-   unaffected.
+9. In Desktop 2.6+, approve the trust prompt for `server-write`; the
+   session-header **Prompt log** button, the **Prompt log** side tab, the **+**
+   menu and the palette command all open the panel; the **Prompt logger**
+   settings page shows the path, size, cache, warnings, debug and delete
+   actions, and About uses the server version RPC. The palette commands work on
+   Home without a session. If the Desktop GUI is not available, the TUI panel
+   and the store are unaffected; remote servers load no Desktop GUI.
 10. On POSIX, `stat -c '%a %n' "$ROOT" "$ROOT/sessions"` reports `700`, and a
     session's `.ndjson` files report `600`.
 
 ### Desktop panel missing
 
-The desktop app reads the plugin's `features` from the background service. The
-service computes that map when it starts: after changing the package path or
-adding `./tui`/`./rpc`/`./gui-experimental` to an existing checkout, a config
-reload is not enough. Restart the service, then the app:
+The Desktop app loads the GUI from the local sidecar and OpenCode's background
+service caches `package.json` entrypoints at startup. After changing the
+package path, updating `exports`, or upgrading from the legacy CJS GUI to
+`gui/plugin.toml`, a config reload or Desktop window restart is not enough.
+Restart the service, then the app:
 
 ```sh
 opencode service restart
-opencode api get /api/plugin   # prompt-logger must list gui:true and tui:true
+opencode plugin check
+opencode-desktop --plugin-index
 ```
 
-Then restart the terminal UI and reopen OpenCode Desktop. In Desktop, check
-**Settings > Extensions > Plugins** that `prompt-logger` is listed and its GUI
-switch is on. If the API still reports only `server:true`, the service is still
-running the old feature map.
+Stale-cache logs show `Unsupported ./gui-experimental target` or
+`ignoring invalid ./gui-experimental export` pointing at the old
+`dist/gui-experimental.cjs`. In Desktop, check **Settings → Extensions →
+Plugins** that `prompt-logger` is listed and its GUI switch is on. For local GUI
+work, run `opencode-desktop --plugin-dir gui --plugin-hot`; the host loads
+`gui/plugin.toml` directly and reloads edited GUI files in place. Since
+`gui/` is hashed for trust, changes can trigger the approval prompt again.
 
 ## Build and test
 
 ```sh
 bun install
-bun run typecheck   # server, TUI and GUI type checks
-bun test            # unit, integration and bundle tests
-bun run build       # dist server/TUI bundles, declarations and the GUI CJS
+bun run typecheck   # root (server/TUI/protocol) and gui/ Psychoscript programs
+bun test            # unit, integration and TUI bundle tests
+bun run build       # dist server/TUI/RPC bundles and declarations
 bun run check:package
+bun run check:tarball
 bun run bench       # performance harness; add --budget to enforce ceilings
 bun run demo        # generate a synthetic store for manual QA
 ```
 
-- `src/core.ts` — hook event types and the default disk budget.
-- `src/log/body.ts` — lossless request-body capture: raw bytes, compression
+- `server/core.ts` — hook event types and the default disk budget re-export.
+- `server/log/body.ts` — lossless request-body capture: raw bytes, compression
   detection, SHA-256, bounded decompression, UTF-8 text or base64.
-- `src/log/v2.ts` — the per-session store: deduplicating writer, request cache,
+- `server/log/v2.ts` — the per-session store: deduplicating writer, request cache,
   reconstructed reads, body blobs, bounded caches and retention.
-- `src/log/paths.ts` — the default store root, path resolution, permissions and
+- `server/log/paths.ts` — the default store root, path resolution, permissions and
   the warnings the UI shows.
-- `src/log/sanitize.ts` — the terminal sanitizer and its truncation flag.
-- `src/log/errors.ts` / `src/log/limits.ts` / `src/log/types.ts` — the shared
-  error type, limits and data contracts.
-- `src/rpc.ts` / `src/rpc-client.ts` — the JSON Schema contract and the typed
-  client wrapper used by both viewers.
-- `src/settings.ts` — the stored settings, defaults, sanitization and strict
-  validation.
-- `src/session-scope.ts` — the per-session allowlist, its transitions and labels.
-- `src/logging-indicator.ts` — the shared state and label resolver behind the TUI
-  footer badge and the desktop record marks.
-- `src/runtime-state.ts` — the small TTL cache behind the settings and scope
+- `server/log/errors.ts` — the shared error type.
+- `server/runtime-state.ts` — the small TTL cache behind the settings and scope
   gates, with forced refreshes for the RPC handlers.
-- `src/index.ts` — the server plugin: hooks always registered and gated by the
-  stored settings and session scope, the writer, the viewer RPC and the coalesced
-  change event.
-- `src/tui.tsx` / `src/tui-panel/` — the TUI entry, session panel, keymap and
-  request view. `src/tui-status.tsx` owns the footer status badge.
-- `src/gui.tsx` / `src/gui/` — the desktop panel, settings page, stateful
-  session-header chip, titlebar pill and styles.
-- `src/view-model.ts` — formatting and request sections shared by both viewers,
-  including the per-section preview and its expandable text.
-- `scripts/build.ts` — Bun builds the server, TUI and RPC entries into
-  `.dist-build`, TypeScript emits the declarations, Vite writes the single
-  `gui-experimental.cjs`, and the complete tree is swapped into `dist` in one
-  rename. A failed build leaves the previous `dist` intact, and a `.dist-old`
-  from an interrupted swap is restored on the next run.
-- `scripts/check-package.ts` — every export resolves, the GUI bundle has no
-  dynamic imports, no Node/Bun builtins, and only requires modules the app
-  provides.
-- `scripts/screenshots.ts` — renders the HTML previews in `docs/preview` to the
-  PNGs used by the README and docs. Run `bun run screenshots`; set `CHROME_PATH`
-  if Chrome or Chromium is not in a standard location.
-- `test/gui-bundle.test.ts` — evaluates the published CJS with the app's shared
-  module map. `test/tui-bundle.test.ts` imports the published TUI entry and runs
-  its setup against a minimal context.
+- `server/index.ts` — the server plugin: hooks always registered and gated by the
+  stored settings and session scope, the writer, the viewer RPC (including the
+  `version` method) and the coalesced change event.
+- `server/debug.ts` — owner-only debug log file writer and rotation.
+- `protocol/rpc.ts` and `protocol/debug-rpc.ts` — host-bound `Rpc.define(...)`
+  bindings for the pure contracts in `gui/lib/contracts.ts` and
+  `gui/lib/debug-contracts.ts`.
+- `protocol/rpc-client.ts` and `protocol/debug-client.ts` — the typed client
+  wrappers used by the TUI and compatibility consumers; they import the pure
+  kernel relatively.
+- `protocol/version.ts` — the installed package version for the server RPC and
+  TUI About display; the Desktop GUI reads it over RPC and never imports it.
+- `tui/index.tsx`, `tui/panel/`, `tui/status.tsx`, `tui/detail-lines.ts` — the TUI
+  entry, session panel, keymap, request view, footer badge and detail helpers.
+- `gui/plugin.toml` and `gui/init.ts` — the zero-build Psychoscript manifest and
+  window entry (commands, panel, menu, titlebar, slot and settings page).
+- `gui/panel.ts`, `gui/settings.ts`, `gui/sections.ts`, `gui/api.ts`,
+  `gui/logging.ts`, `gui/env.ts` — the Desktop panel, settings sync, section
+  renderer, RPC bridge, logging-status monitor and service helper.
+- `gui/icons/` — the four currentColor SVG record icons; there is no CSS file.
+- `gui/lib/` — the **single pure kernel** shared by GUI, TUI, server and
+  protocol: `log/limits.ts`, `log/sanitize.ts`, `log/types.ts`,
+  `logging-indicator.ts`, `session-scope.ts`, `session-scope-client.ts`,
+  `settings.ts`, `ui-support.ts`, `view-model.ts`, `rpc-params.ts`, `contracts.ts`
+  and `debug-contracts.ts`. It imports only files inside `gui/lib/`; the purity
+  rule is enforced by `scripts/check-package.ts`. It lives inside the manifest
+  folder because OpenCode 2.6 Desktop can import only files inside the folder
+  that contains `plugin.toml`.
+- `scripts/build.ts` — Bun builds the four public entries into `.dist-build`,
+  TypeScript emits declarations with the repository root as `rootDir`, and the
+  build relocates declarations back to the stable `dist/` names while rewriting
+  their relative imports to `dist/gui/lib`. The complete tree is swapped into
+  `dist` in one rename; a failed build leaves the previous `dist` intact and a
+  `.dist-old` from an interrupted swap is restored on the next run. Only the
+  legacy Vite GUI build was removed.
+- `scripts/check-package.ts` — every export resolves, `gui/plugin.toml` matches
+  `package.json`, the GUI entry/capabilities, `gui/tsconfig.json`, SVG/locale
+  rules, pure-kernel imports, forbidden DOM/Node/Bun APIs and README capability
+  documentation are checked. `scripts/check-tarball.ts` checks the published
+  `dist/` and `gui/` files.
+- `scripts/screenshots.ts` — renders the illustrative HTML previews in
+  `docs/preview` to the PNGs used by the README and docs. Run
+  `bun run screenshots`; set `CHROME_PATH` if Chrome or Chromium is not in a
+  standard location.
+- `test/tui-bundle.test.ts` — imports the published TUI entry and runs its setup
+  against a minimal context. `test/dist-exports.test.ts` imports the built
+  server, RPC and RPC-client entries. `test/host-resolve.test.ts` resolves the
+  server, TUI, RPC and Psychoscript `gui/plugin.toml` entries exactly as the host
+  does.
 
-For local development, build once and point `plugins` at the **package root**,
-not at `src`. The host resolves the package's `exports`, so the same entry serves
-the server, the TUI and the desktop GUI:
+For local development, build the server/TUI entries and either point the host at
+the package root or launch Desktop directly on the GUI folder:
 
 ```sh
-bun run build       # dist/index.js, dist/tui.js, dist/gui-experimental.cjs
-bun run dev:gui     # optional: rebuild the desktop bundle on every change
+bun run build       # dist/index.js, dist/rpc.js, dist/rpc-client.js, dist/tui.js
+opencode-desktop --plugin-dir gui --plugin-hot
 ```
+
+Pointing `plugins` at the **package root** resolves the package's `exports`, so
+the same package serves the server, TUI and GUI:
 
 ```jsonc
 {
@@ -135,10 +163,12 @@ bun run dev:gui     # optional: rebuild the desktop bundle on every change
 }
 ```
 
-A GUI rebuild reloads the bundle in every Desktop window. Server or TUI source
-changes need `bun run build` and `opencode service restart` (or a config reload).
-Pointing at `src` no longer works with the 2.4 host resolver: it expects the
-package's `./server` and `./tui` exports, which only the root manifest provides.
+The GUI is source-only and reloads in place with `--plugin-hot` (or when the
+Desktop reloads the folder). Server or TUI source changes need `bun run build`
+and `opencode service restart` (or a config reload). After upgrading from the
+legacy release, restart the background service so it re-resolves
+`./gui-experimental` to `gui/plugin.toml`. `package.json` and `gui/plugin.toml`
+versions must stay equal; `check:package` fails on drift.
 
 ## README images on npm
 
@@ -182,7 +212,7 @@ configurations created after 2026-09-03 default to `npm stage publish` only.
 
 After that, every release is automatic:
 
-1. Bump `version` in `package.json`, commit, and push.
+1. Bump `version` in both `package.json` and `gui/plugin.toml`, commit, and push.
 2. Run `gh workflow run create_draft_release.yml`. It builds `dist/`, pushes a
    `release/vX.Y.Z` branch, and creates a **draft** GitHub release with the build
    assets.

@@ -1,20 +1,34 @@
 import { describe, expect, test } from "bun:test"
 import {
+  createJsonReader,
   entryLine,
   entryTitle,
-  expandAllSections,
   fitText,
   formatBytes,
   formatTime,
   mergeSummaries,
   modelLabel,
   PREVIEW_LIMIT,
+  previewSections,
   sectionsFor,
   splitKeyValueLine,
   summaryKey,
   tokenizeJson,
-} from "../src/view-model"
-import type { LogSummary } from "../src/log/types"
+  type Section,
+} from "../gui/lib/view-model"
+import type { LogSummary } from "../gui/lib/log/types"
+
+function readSection(section: Section | undefined, chunkSize = 64 * 1024): string {
+  const reader = section?.open?.()
+  if (reader === undefined) return ""
+  const parts: string[] = []
+  for (;;) {
+    const chunk = reader.next(chunkSize)
+    if (chunk.text !== "") parts.push(chunk.text)
+    if (chunk.done) break
+  }
+  return parts.join("")
+}
 
 const entry: LogSummary = {
   key: "v2:session:1",
@@ -72,6 +86,17 @@ describe("view-model formatting", () => {
 })
 
 describe("sectionsFor", () => {
+  test("measures UTF-8 bytes without relying on a browser TextEncoder", () => {
+    const sections = sectionsFor({
+      type: "assembled",
+      system: [{ type: "text", text: "é😀" }],
+      messages: [],
+    })
+    expect(sections.find((section) => section.title.startsWith("System prompt"))?.title).toBe(
+      "System prompt (6 B)",
+    )
+  })
+
   test("tokenizes JSON without losing a byte and classifies its parts", () => {
     const text = '{\n  "key": "value",\n  "n": -12.5,\n  "ok": true,\n  "none": null\n}'
     const tokens = tokenizeJson(text)
@@ -189,39 +214,52 @@ describe("sectionsFor", () => {
     expect(system?.text).toContain("[truncated]")
     expect(system?.text.length).toBeLessThan(200)
     expect(system?.truncated).toBe(true)
-    expect(system?.expand).toBeUndefined()
+    expect(system?.open).toBeUndefined()
   })
 
-  test("keeps the expanded text when the viewer asks for it", () => {
-    const sections = sectionsFor(
-      { type: "assembled", system: [{ type: "text", text: "x".repeat(1000) }] },
-      100,
-      { full: true },
-    )
+  test("streams the expanded text in bounded chunks", () => {
+    const source = "x".repeat(10_000)
+    const sections = sectionsFor({ type: "assembled", system: [{ type: "text", text: source }] }, 100, {
+      full: true,
+    })
     const system = sections.find((section) => section.title.startsWith("System prompt"))
     expect(system?.truncated).toBe(true)
-    const expanded = system?.expand?.()
-    expect(expanded?.length).toBe(1000)
-    expect(expanded).not.toContain("[truncated]")
+    const reader = system?.open?.()
+    const first = reader?.next(256)
+    expect(first?.text.length).toBeLessThanOrEqual(256)
+    expect(first?.done).toBe(false)
+    expect(readSection(system, 256).length).toBe(10_000)
+    expect(readSection(system, 256)).not.toContain("[truncated]")
   })
 
-  test("offers expansion for a truncated tools list", () => {
+  test("offers bounded expansion for a truncated tools list", () => {
     const tools = Array.from({ length: 500 }, (_, index) => `tool-${index}-${"x".repeat(100)}`)
     const sections = sectionsFor({ type: "assembled", system: [], messages: [], tools }, 100, { full: true })
     const section = sections.find((item) => item.title.startsWith("Tools"))
     expect(section?.truncated).toBe(true)
-    expect(section?.expand?.().length).toBeGreaterThan(100)
+    expect(readSection(section).length).toBeGreaterThan(100)
   })
 
-  test("expands every section that has an expand callback", () => {
-    const sections = [
-      { title: "one", text: "one", expand: () => "full one" },
-      { title: "two", text: "two" },
-      { title: "three", text: "three", expand: () => "full three" },
-    ]
-    const result = expandAllSections(sections)
-    expect([...result.expanded]).toEqual([0, 2])
-    expect(result.texts).toEqual({ 0: "full one", 2: "full three" })
+  test("streams pretty JSON with a hard chunk budget", () => {
+    const value = {
+      role: "assistant",
+      text: "quote \" and newline\n and emoji 😀",
+      nested: Array.from({ length: 2000 }, (_, index) => `line-${index}-${"x".repeat(32)}`),
+    }
+    const expected = JSON.stringify(value, null, 2) ?? ""
+    const reader = createJsonReader(value)
+    const parts: string[] = []
+    let chunks = 0
+    for (;;) {
+      const chunk = reader.next(1024)
+      expect(chunk.text.length).toBeLessThanOrEqual(1024 + 6)
+      if (chunk.text !== "") parts.push(chunk.text)
+      chunks += 1
+      if (chunk.done) break
+      expect(chunks).toBeLessThan(1000)
+    }
+    expect(chunks).toBeGreaterThan(1)
+    expect(parts.join("")).toBe(expected)
   })
 
   test("keeps a large raw messages preview formatted and coloured", () => {
@@ -237,7 +275,44 @@ describe("sectionsFor", () => {
     const raw = sections.find((section) => section.title.startsWith("Messages (raw preview)"))
     expect(raw?.language).toBe("json")
     expect(raw?.text.startsWith("[\n")).toBe(true)
-    expect(raw?.expand?.().length).toBeGreaterThan(256 * 1024)
+    const first = raw?.open?.().next(64 * 1024)
+    expect(first?.text.length).toBeLessThanOrEqual(64 * 1024 + 6)
+    expect(readSection(raw).length).toBeGreaterThan(256 * 1024)
+  })
+
+  test("serialises preview sections without their reader closures", () => {
+    const sections = previewSections(
+      sectionsFor({ type: "assembled", system: [{ type: "text", text: "x".repeat(1000) }] }, 100, {
+        full: true,
+      }),
+    )
+    const system = sections.find((section) => section.title.startsWith("System prompt"))
+    expect(system?.expandable).toBe(true)
+    expect("open" in (system as object)).toBe(false)
+  })
+
+  test("builds a large preview without touching every message", () => {
+    let touchedTail = false
+    const messages = Array.from({ length: 200 }, (_, index) =>
+      index === 150
+        ? {
+            get role() {
+              touchedTail = true
+              return "assistant"
+            },
+            content: "x".repeat(1024),
+          }
+        : { role: "user", content: "x".repeat(1024) },
+    )
+    const sections = sectionsFor(
+      { type: "assembled", system: [], messages, tools: [] },
+      PREVIEW_LIMIT,
+      { full: true },
+    )
+    expect(sections.find((section) => section.title.startsWith("Messages (raw preview)"))?.text.length).toBeLessThan(
+      PREVIEW_LIMIT + 100,
+    )
+    expect(touchedTail).toBe(false)
   })
 
   test("handles an unknown record and a non-object", () => {

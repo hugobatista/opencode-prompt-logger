@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
-import { detailLinesForSections } from "../src/detail-lines"
-import type { Section } from "../src/view-model"
+import { detailLinesForSections } from "../tui/detail-lines"
+import type { Section } from "../gui/lib/view-model"
 
 describe("detail line formatting", () => {
   test("tones section headers and keeps body lines plain", () => {

@@ -9,7 +9,7 @@ import {
   hardenFile,
   inspectPath,
   resolveLogDirectory,
-} from "../src/log/paths"
+} from "../server/log/paths"
 
 const ROOT = mkdtempSync(join(tmpdir(), "prompt-logger-paths-"))
 const POSIX = process.platform !== "win32"

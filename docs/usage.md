@@ -1,9 +1,11 @@
 # Using the prompt log
 
 The package ships three parts from one installation: the server plugin, a TUI
-panel (`./tui`) and an experimental desktop GUI (`./gui-experimental`). Both
-clients read the same server RPC, so they work against a local or a remote server
-and never open the store themselves.
+panel (`./tui`) and a Desktop GUI (`./gui-experimental`, loaded from
+`gui/plugin.toml`). The server and TUI work against a local or a remote server
+and never open the store themselves; the Desktop GUI is loaded by the local
+Desktop sidecar and uses the same server RPC bridge. OpenCode 2.6+ is required;
+`opencode-prompt-logger@0.3.0` is the frozen legacy release for OpenCode `<2.6`.
 
 ## Terminal panel
 
@@ -58,23 +60,29 @@ when it is opened, so the list stays cheap even on a large store.
 
 The same data is available in a **Prompt log** side tab, a session-header button,
 the **+** menu, the command palette, and a **Prompt logger** settings page.
-Install the package in `opencode.json(c)`; the desktop app reads its GUI from that
-server. The side tab is session-scoped by default and has the same
-show/type/filter controls, a live toggle, a **Log only this session** switch, a
-request view with **Copy JSON**, **Reveal request** and **Reveal body**, and the
-confirmed delete actions; the list footer has **Reveal store**. The **Log only
-this session** command (and `/prompt-log-only`) does the same from the palette. A
-truncated section shows a **Show more** button; the expanded text is computed
-only when clicked, revealed in 4 MB chunks, and rendered as plain text above
-200k characters so the initial view stays responsive. The section controls stay
-in sticky bars at the top and bottom, so **Show less** is always reachable; the
-chevron on the left collapses the whole section so the other sections are
-visible. When the 2 MB read budget cut the request, **Load complete entry**
-requests up to 16 MB; beyond that, use **Reveal request** or **Reveal body**. The
-list and detail pane take keyboard focus: arrows scroll, PageUp/PageDown page,
-and Home/End jump to the ends. The settings page holds the stored settings,
-storage path and permissions warnings, cache status and maintenance actions.
-Settings are edited here, not in `opencode.json(c)`.
+Install the package in `opencode.json(c)`; OpenCode Desktop 2.6 loads the
+zero-build Psychoscript folder `gui/plugin.toml` from the local sidecar. A plugin
+installed only on a remote server still provides its server and TUI parts there,
+but has no Desktop GUI on that remote session. The first run shows the Desktop
+trust prompt; the GUI requests only `server-write`, needed for its settings,
+debug and maintenance RPC calls. See [Desktop GUI and trust](desktop.md).
+
+The side tab is session-scoped by default and has the same show/type/filter
+controls, a live toggle, a **Log only this session** switch, a request view with
+**Copy JSON**, **Reveal request** and **Reveal body**, and the confirmed delete
+actions; the list footer has **Reveal store**. The **Log only this session**
+command (and `/prompt-log-only`) does the same from the palette. The list uses a
+native virtual list: arrow keys and Home/End move focus between visible rows,
+PageUp/PageDown move through the list in pages, and `Escape` returns from a
+request; native scrolling handles the detail pane. A truncated section has
+**Show less/Show more** controls; expanded text is computed on the server only
+when clicked and streamed to the viewer in 64 KiB chunks, rendered as plain text
+above 64 KiB so the initial view stays responsive. The chevron on the left
+collapses the whole section. The server previews the request up to 16 MB; beyond
+that, use **Reveal request** or **Reveal body**. The settings page
+holds the stored settings, storage path and permissions warnings, cache status,
+powered by the same server storage as the TUI. Settings are edited here, not in
+`opencode.json(c)`.
 
 The palette commands are available without a session as well: **Prompt log**
 falls back to the settings page on Home, and **Prompt logger settings** always
@@ -83,8 +91,11 @@ session header and the titlebar show the effective state; see
 [Status indicators](#status-indicators).
 
 Add `opencode-prompt-logger` to `cli.json` only if the terminal runs against a
-remote server that cannot load the package's TUI part. The desktop GUI API is
+remote server that cannot load the package's TUI part. The Desktop GUI API is
 experimental in OpenCode; the package pins the SDK version it is built against.
+The legacy DOM layout (custom CSS, sticky section bars and pixel scroll
+increments) is replaced by native host components and theme tokens; see
+[Desktop GUI and trust](desktop.md#behaviour-and-differences-from-the-legacy-gui).
 
 ## Status indicators
 
@@ -92,11 +103,11 @@ The logger exposes its state outside the panel, so it is clear whether a model
 request will be recorded.
 
 **Desktop.** The session-header **Prompt log** button carries the record mark:
-green and filled while this session is recorded, amber and half-filled when a
-limited scope excludes it, and hollow when logging is off. While logging is on
-for the routed session's server, a recording pill appears in the titlebar; click
-it to open the panel. The same record icon replaces the generic terminal icon in
-the session menu, the mobile switcher and the settings page.
+filled while this session is recorded, half-filled when a limited scope excludes
+it, and hollow when logging is off. The icon inherits the host theme's current
+color. While logging is on for the routed session's server, a recording pill
+appears in the titlebar; click it to open the panel. The same record icon is used
+in the session menu, the mobile switcher and the settings page.
 
 ![Preview of the desktop status indicators](status-indicators-desktop.png)
 
@@ -117,9 +128,9 @@ the session menu, the mobile switcher and the settings page.
 *UI preview: the footer badge while logging is on.*
 
 The badge and the desktop marks come from one resolver
-(`src/logging-indicator.ts`), so the two clients cannot disagree about the scope.
-They follow the server's `settingsChanged` event; a viewer opened after logging
-was configured reads the status once and does not poll.
+(`gui/lib/logging-indicator.ts`), so the two clients cannot disagree about the
+scope. They follow the server's `settingsChanged` event; a viewer opened after
+logging was configured reads the status once and does not poll.
 
 ## What the list shows
 
@@ -132,6 +143,8 @@ raw HTTP body and the metadata, with a 2 s / 128 MB budget.
 
 ## Next
 
+- [Desktop GUI and trust](desktop.md) — Psychoscript layout, capabilities and
+  differences from the legacy GUI.
 - [Configuration and safety](configuration.md) — settings, retention and the
   sensitive-data rules.
 - [How it works](internals.md) — capture hooks, storage format and the RPC.

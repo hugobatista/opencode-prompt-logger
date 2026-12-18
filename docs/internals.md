@@ -2,7 +2,12 @@
 
 The plugin observes the request path and never rewrites it. It records what
 OpenCode assembles and, when enabled, what the provider receives, then exposes the
-same records through a bounded RPC used by both viewers.
+same records through a bounded RPC used by both viewers. The TUI binds the RPC
+through `protocol/rpc.ts`; the Desktop Psychoscript GUI calls it through
+`Server.RpcAsync` and follows its events with `Server.OnEvent`. Pure formatting,
+validation, limits and contract data live once in `gui/lib/` and are imported
+relatively by the server, TUI and protocol code; that folder imports nothing
+outside itself, and `bun run check:package` enforces the rule.
 
 ## Capture
 
@@ -107,13 +112,14 @@ after decompression to bound memory; the record is then marked as truncated.
 Retention removes whole session directories. Use the storage directory, retention
 settings and delete actions in the settings page.
 
-A request is reconstructed from the hashes when it is opened. The assembled
-payload is capped at 2 MB for the initial view: if the system prompt, messages and
-body do not fit, the response is marked as truncated and the request view says so.
-**Load complete entry** (Desktop) or `Shift+E` (TUI) requests up to 16 MB; beyond
-that, the **Reveal request** and **Reveal body** actions open the stored files. A
-section that is longer than 16 KB is previewed and gets a **Show more** button;
-the TUI equivalent is `e`.
+A request is reconstructed from the hashes on the server when it is opened. The
+TUI starts with a 2 MB read budget and **Shift+E** requests up to 16 MB; the
+Desktop `sections` RPC serialises previews server-side (up to 16 MB) and sends
+only bounded section text, never the full record. Expanded Desktop sections are
+pulled as 64 KiB `chunk` RPC responses; **Copy JSON** streams 256 KiB chunks.
+Beyond 16 MB, the **Reveal request** and **Reveal body** actions open the stored
+files. A section longer than 16 KB is previewed with a **Show more** button; the
+TUI equivalent is `e`.
 
 ## RPC
 
@@ -132,20 +138,27 @@ function inspect(client: OpenCodeClient) {
 ```
 
 The definition is `PromptLogger`; the generated client returns schema-typed
-`unknown`, so `promptLogApi` is the one place that casts and clamps. The current
-contract is version 6. The methods are `status`, `list`, `read`, `search`,
-`truncate`, `getSettings`, `setSettings`, `resetSettings` and
-`updateSessionScope`, plus the coalesced `changed` event and the
-`settingsChanged` event. A list entry carries an opaque `key` and a `cursor`; pass
-`key` to `read` and the last `cursor` to the next `list`. `search` covers the
-system prompt, messages, HTTP bodies and metadata. `truncate("current")` requires
-`sessionID`; `truncate("all")` removes every session. Limits live in
-`src/log/limits.ts` and apply on both sides: 50/200 rows, 2 MB per preview read,
+`unknown`, so `promptLogApi` is the one place that casts and clamps. The pure
+JSON Schema/types are in `gui/lib/contracts.ts`; the host-bound `Rpc.define`
+binding is in `protocol/rpc.ts`. The current contract is version 8. The methods
+are `version`, `status`, `list`, `read`, `sections`, `chunk`, `search`, `truncate`,
+`getSettings`, `setSettings`, `resetSettings` and `updateSessionScope`, plus the coalesced
+`changed` event and the `settingsChanged` event. `version` returns the installed
+package version from the server, so the Desktop About row never imports
+`package.json` or a generated version module. A list entry carries an opaque
+`key` and a `cursor`; pass `key` to `read` and the last `cursor` to the next
+`list`. `search` covers the system prompt, messages, HTTP bodies and metadata.
+`truncate("current")` requires `sessionID`; `truncate("all")` removes every
+session. Limits live in `gui/lib/log/limits.ts` and apply on both sides: 50/200
+rows, 2 MB per preview read,
 16 MB for an explicit full read, 2 s / 128 MB per search. `truncate` requires
 `confirm: true`; `maintenance: false` returns `forbidden`. `read` takes `key` and
 an optional `maxBytes`: omit it for the 2 MB preview, or ask for up to 16 MB for
 an explicit full read. The response carries `moreAvailable` and `fullBytes` so a
-viewer knows whether loading more can help. `status.sessionScope` carries
+viewer knows whether loading more can help. `sections` takes a `key` and returns
+bounded section previews plus file paths; `chunk` takes a `key`, a chunk index and
+an optional `section` index to stream an expanded section (or pretty JSON when
+`section` is omitted). `status.sessionScope` carries
 `{ mode, sessions, max }`. `getSettings` and `setSettings` move the complete
 settings object; `setSettings` replaces it and emits `settingsChanged` with the
 new settings and scope. `updateSessionScope` takes one of
@@ -172,12 +185,13 @@ The writer is designed to add little to the model request path:
   hidden panel does no polling.
 - A `list` stats each session's `requests.ndjson` and reparses only a file whose
   size changed.
-- A request is read only when it is opened, capped at 2 MB for the initial view.
-  An explicit **Load complete entry** (`Shift+E` in the TUI) can request up to
-  16 MB; beyond that, the raw files are revealed instead. A body is decoded at
-  that point; a binary or oversized body is truncated for display, never loaded
-  into the list. The detail view previews each section at 16 KB and expands it on
-  demand.
+- A request is read only when it is opened. The TUI view starts at a 2 MB read
+  cap and can request up to 16 MB with `Shift+E`; the Desktop `sections` RPC
+  builds bounded previews on the server, so the Psychoscript GUI never receives
+  the full record. Expanded sections and pretty JSON copies arrive as small
+  `chunk` responses. Beyond 16 MB, the raw files are revealed instead. A body is
+  decoded at that point; a binary or oversized body is truncated for display,
+  never loaded into the list.
 - A session whose shared message/system maps exceed 64 MB is read by streaming
   only the requested hashes; its content search stays on metadata and HTTP bodies
   and reports the skipped values.

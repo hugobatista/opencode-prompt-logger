@@ -14,7 +14,7 @@
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { BENCH_BUDGETS } from "../src/log/limits"
+import { BENCH_BUDGETS } from "../gui/lib/log/limits"
 import {
   createV2Writer,
   ensureV2,
@@ -23,7 +23,7 @@ import {
   v2Read,
   v2Search,
   v2Status,
-} from "../src/log/v2"
+} from "../server/log/v2"
 
 const args = process.argv.slice(2)
 const budgetMode = args.includes("--budget")

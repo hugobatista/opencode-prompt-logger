@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
-import { createRuntimeState } from "../src/runtime-state"
-import { DEFAULT_SETTINGS } from "../src/settings"
-import { MAX_SESSION_SCOPE } from "../src/session-scope"
+import { createRuntimeState } from "../server/runtime-state"
+import { DEFAULT_SETTINGS } from "../gui/lib/settings"
+import { MAX_SESSION_SCOPE } from "../gui/lib/session-scope"
 
 function clock(start = 0) {
   let time = start

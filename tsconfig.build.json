@@ -5,8 +5,8 @@
     "emitDeclarationOnly": true,
     "declaration": true,
     "outDir": "dist",
-    "rootDir": "src"
+    "rootDir": "."
   },
-  "include": ["src"],
-  "exclude": ["src/gui.tsx", "src/gui", "src/debug-section.tsx"]
+  "include": ["server", "tui", "protocol", "gui/lib"],
+  "exclude": ["gui/api.ts", "gui/env.ts", "gui/init.ts", "gui/logging.ts", "gui/panel.ts", "gui/sections.ts", "gui/settings.ts"]
 }

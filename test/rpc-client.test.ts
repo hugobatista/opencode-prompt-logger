@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
-import { promptLogApi } from "../src/rpc-client"
-import { DEFAULT_SETTINGS, type Settings } from "../src/settings"
-import type { SessionScope } from "../src/session-scope"
+import { promptLogApi } from "../protocol/rpc-client"
+import { DEFAULT_SETTINGS, type Settings } from "../gui/lib/settings"
+import type { SessionScope } from "../gui/lib/session-scope"
 
 const SCOPE: SessionScope = { mode: "all", sessions: [], max: 50 }
 

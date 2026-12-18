@@ -1,6 +1,6 @@
 {
   "name": "opencode-prompt-logger",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "OpenCode plugin: logs assembled prompts and, optionally, raw model request bodies in a deduplicated per-session store, with a TUI and desktop viewer, runtime settings and retention.",
   "type": "module",
   "license": "MIT",
@@ -30,13 +30,14 @@
     "viewer"
   ],
   "engines": {
-    "opencode": ">=2.4.4"
+    "opencode": ">=2.6.0"
   },
   "publishConfig": {
     "access": "public"
   },
   "files": [
     "dist",
+    "gui",
     "README.md",
     "LICENSE"
   ],
@@ -66,16 +67,14 @@
       "import": "./dist/tui.js",
       "default": "./dist/tui.js"
     },
-    "./gui-experimental": "./dist/gui-experimental.cjs"
+    "./gui-experimental": "./gui/plugin.toml"
   },
   "scripts": {
     "test": "bun test",
-    "typecheck": "bun node_modules/typescript/lib/tsc.js --noEmit && bun node_modules/typescript/lib/tsc.js -p tsconfig.gui.json",
+    "typecheck": "bun node_modules/typescript/lib/tsc.js --noEmit && bun node_modules/typescript/lib/tsc.js -p gui/tsconfig.json --noEmit",
     "check:host": "bash scripts/check-host.sh",
     "check:tarball": "bun run scripts/check-tarball.ts",
     "build": "bun run scripts/build.ts",
-    "build:gui": "bun node_modules/vite/bin/vite.js build",
-    "dev:gui": "bun node_modules/vite/bin/vite.js build --watch",
     "bench": "bun run scripts/bench.ts",
     "demo": "bun run scripts/demo.ts",
     "screenshots": "bun run scripts/screenshots.ts",
@@ -83,23 +82,20 @@
     "prepublishOnly": "bun run typecheck && bun run build && bun test && bun run check:package && bun run check:tarball"
   },
   "peerDependencies": {
-    "@opencode/plugin": ">=2.4.3",
-    "@opencode/theme": ">=2.4.3",
+    "@opencode/plugin": ">=2.6.0",
+    "@opencode/theme": ">=2.6.0",
     "@opentui/core": ">=0.9.0",
     "@opentui/solid": ">=0.9.0",
     "solid-js": ">=1.9.12"
   },
   "devDependencies": {
-    "@happy-dom/global-registrator": "21.0.4",
-    "@opencode/plugin": "2.4.4",
-    "@opencode/theme": "2.4.4",
+    "@opencode/plugin": "2.6.3",
+    "@opencode/theme": "2.6.3",
     "@opentui/core": "0.9.10",
     "@opentui/solid": "0.9.12",
     "@types/bun": "^1.4.1",
     "@types/node": "^26.6.11",
     "solid-js": "1.9.20",
-    "typescript": "^7.0.2",
-    "vite": "^8",
-    "vite-plugin-solid": "^2.11"
+    "typescript": "^7.0.2"
   }
 }

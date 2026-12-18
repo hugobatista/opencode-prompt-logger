@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { gzipSync } from "node:zlib"
-import { captureBodyBytes, sliceUtf8 } from "../src/log/body"
+import { captureBodyBytes, sliceUtf8 } from "../server/log/body"
 
 function request(body: BodyInit, headers: Record<string, string> = {}): Request {
   return new Request("https://api.example.com/v1/messages", {
