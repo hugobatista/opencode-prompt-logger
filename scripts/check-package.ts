@@ -158,6 +158,9 @@ for (const path of guiFiles) {
   if (!/\.(?:ts|tsx|js|jsx|json|toml|svg)$/.test(path)) fail(`unexpected file type in gui folder: ${short}`)
   if (!/\.(?:ts|tsx|js|jsx)$/.test(path)) continue
   const source = stripComments(readFileSync(path, "utf8"))
+  if (/\bserver\s*:\s*["']\*["']|\ballServers\s*:\s*true\b/.test(source)) {
+    fail(`${short} uses server: "*" or allServers; omit the filter (a server-delivered plugin is pinned to its origin) and filter event.serverId`)
+  }
   const inLib = path === libRoot || path.startsWith(`${libRoot}${sep}`)
   for (const match of source.matchAll(sourceSpecifier)) {
     const specifier = match[1] as string
