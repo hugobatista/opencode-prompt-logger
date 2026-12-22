@@ -63,11 +63,18 @@ the model actually received.
 
 ## One log, two surfaces
 
-The package ships the server plugin, a TUI panel and an OpenCode Desktop 2.6
+The package ships the server plugin, a TUI panel and an OpenCode 2.6
 Psychoscript panel. Both viewers read the same server RPC; the TUI works against
-a local or a remote server. The Desktop GUI is loaded by the local Desktop
-sidecar, so a plugin installed only on a remote server still provides the server
-and TUI parts there, but no Desktop GUI on that remote session.
+a local or a remote server. On OpenCode 2.6.7+ the GUI is served by the active
+server: Desktop reads local-path plugins from its local sidecar and
+server-delivered plugins from the active remote `opencode serve` server, and
+OpenCode Web loads the page server's copy (2.6.0 to 2.6.6 only load the local
+sidecar). Server-delivered GUI plugins are isolated per originating server
+(trust, settings, RPC/events and sessions). A plugin from the hub/page server
+stays mounted while another server is active but is confined to the hub
+(`Sessions.Routed()` and `Servers.Current()` are `null`); install the plugin on
+each server for its sessions. Cross-server live data is not supported in 2.6.7
+(`anomalyco/opencode#74029`).
 
 ### OpenCode Desktop
 
@@ -129,8 +136,13 @@ for approval again. Turn the GUI off or reload it in
 **Settings → Extensions → Plugins**; to remove the package, use
 `opencode plugin remove opencode-prompt-logger` or remove its `opencode.json(c)`
 entry. The server and TUI parts can be managed separately in `opencode.json(c)`.
-The Desktop GUI loads only from a local sidecar; remote servers keep serving
-their server/TUI parts without a Desktop GUI.
+On OpenCode 2.6.7+, Desktop loads the GUI from the local sidecar for local-path
+plugins and from the active server for server-delivered plugins, including
+remote servers; OpenCode Web loads the page server's copy. Each server asks for
+trust separately. Local-path plugins configured in Desktop's local
+`opencode.json(c)` are not server-scoped and keep access across the window's
+servers. The GUI never uses `{ server: "*" }` event filters; the 2.6.7 host
+rejects wildcard subscriptions for server-delivered plugins.
 
 See [Desktop GUI and trust](https://github.com/hugobatista/opencode-prompt-logger/blob/main/docs/desktop.md)
 for the Psychoscript layout, trust details and differences from the legacy GUI.
@@ -219,8 +231,10 @@ reads recording, paused by a limited scope, or off.
   pin the frozen legacy release `opencode-prompt-logger@0.3.0`.
 - **Windows, macOS or Linux.** The default store follows the state directory of
   your OS.
-- **OpenCode Desktop 2.6+ is optional.** Its GUI plugin API is experimental and
-  loads from the local sidecar only; the TUI panel and the store work without it.
+- **OpenCode Desktop 2.6+ is optional.** Its GUI plugin API is experimental;
+  local-path plugins load from the local sidecar and, from OpenCode 2.6.7,
+  server-delivered plugins load from the active server and OpenCode Web. The
+  TUI panel and the store work without it.
 - **Nothing else at runtime.** Bun is only needed to develop the plugin.
 
 ## License

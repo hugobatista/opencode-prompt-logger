@@ -8,8 +8,10 @@
   OpenCode `<2.6`.
 - **Windows, macOS, and Linux.** The default store path follows the state
   directory of your OS; nothing in the plugin is POSIX-specific.
-- **OpenCode Desktop 2.6+** is optional; its GUI plugin API is experimental and
-  loads from the local sidecar only. The TUI panel works without it.
+- **OpenCode Desktop 2.6+** is optional; its GUI plugin API is experimental
+  (local-path plugins load from the local sidecar; OpenCode 2.6.7+ also loads
+  server-delivered plugins from the active remote server and in Web). The TUI
+  panel works without it.
 - Nothing else at runtime. [Bun](https://bun.sh) is needed to develop the plugin,
   not to use it. `jq` is only needed for the analysis examples.
 
@@ -43,14 +45,18 @@ After configuring a fresh install, restart OpenCode and check:
    settings page shows the path, size, cache, warnings, debug and delete
    actions, and About uses the server version RPC. The palette commands work on
    Home without a session. If the Desktop GUI is not available, the TUI panel
-   and the store are unaffected; remote servers load no Desktop GUI.
+   and the store are unaffected. On OpenCode 2.6.7+, also verify the GUI when
+   served by a remote server or OpenCode Web: it must load without a wildcard
+   event error and stay scoped to its origin server.
 10. On POSIX, `stat -c '%a %n' "$ROOT" "$ROOT/sessions"` reports `700`, and a
     session's `.ndjson` files report `600`.
 
 ### Desktop panel missing
 
-The Desktop app loads the GUI from the local sidecar and OpenCode's background
-service caches `package.json` entrypoints at startup. After changing the
+The Desktop app loads local-path GUI plugins from the local sidecar (and, on
+OpenCode 2.6.7+, server-delivered GUI plugins from the active server), and
+OpenCode's background service caches `package.json` entrypoints at startup.
+After changing the
 package path, updating `exports`, or upgrading from the legacy CJS GUI to
 `gui/plugin.toml`, a config reload or Desktop window restart is not enough.
 Restart the service, then the app:

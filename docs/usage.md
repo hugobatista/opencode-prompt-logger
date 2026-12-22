@@ -3,8 +3,9 @@
 The package ships three parts from one installation: the server plugin, a TUI
 panel (`./tui`) and a Desktop GUI (`./gui-experimental`, loaded from
 `gui/plugin.toml`). The server and TUI work against a local or a remote server
-and never open the store themselves; the Desktop GUI is loaded by the local
-Desktop sidecar and uses the same server RPC bridge. OpenCode 2.6+ is required;
+and never open the store themselves; the GUI uses the same server RPC bridge.
+OpenCode 2.6+ is required for the Psychoscript GUI (OpenCode 2.6.7+ for Web and
+remote-server GUIs; 2.6.0 to 2.6.6 load it only from the local sidecar);
 `opencode-prompt-logger@0.3.0` is the frozen legacy release for OpenCode `<2.6`.
 
 ## Terminal panel
@@ -60,12 +61,15 @@ when it is opened, so the list stays cheap even on a large store.
 
 The same data is available in a **Prompt log** side tab, a session-header button,
 the **+** menu, the command palette, and a **Prompt logger** settings page.
-Install the package in `opencode.json(c)`; OpenCode Desktop 2.6 loads the
-zero-build Psychoscript folder `gui/plugin.toml` from the local sidecar. A plugin
-installed only on a remote server still provides its server and TUI parts there,
-but has no Desktop GUI on that remote session. The first run shows the Desktop
-trust prompt; the GUI requests only `server-write`, needed for its settings,
-debug and maintenance RPC calls. See [Desktop GUI and trust](desktop.md).
+Install the package in `opencode.json(c)`; OpenCode Desktop 2.6 loads local-path
+plugins from the local sidecar and, on 2.6.7+, loads server-delivered plugins
+from the active server (including remote `opencode serve`); OpenCode Web loads
+the page server's copy. Server-delivered plugins are isolated per originating
+server, so a plugin from the hub/page server stays mounted while another server
+is active but cannot read or observe that server; install the plugin on each
+server for its sessions. The first run shows the trust prompt on each server;
+the GUI requests only `server-write`, needed for its settings, debug and
+maintenance RPC calls. See [Desktop GUI and trust](desktop.md).
 
 The side tab is session-scoped by default and has the same show/type/filter
 controls, a live toggle, a **Log only this session** switch, a request view with

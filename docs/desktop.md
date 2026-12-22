@@ -71,13 +71,26 @@ entry; restart the background service if you changed the package's `exports`.
 Server and TUI parts can still be configured in `opencode.json(c)`
 independently.
 
-## Local sidecar and remote servers
+## Local sidecar, remote servers and the Web
 
-OpenCode Desktop loads the GUI from its local sidecar only. The server/TUI parts
-can run against a remote server, but a plugin installed only on a remote server
-does not provide a Desktop GUI for that remote session. The Desktop GUI still
-talks to the active server through its RPC bridge; paths shown in the UI are
-server-side paths.
+OpenCode 2.6.7+ serves the GUI from the active server: Desktop reads local-path
+plugins from its local sidecar and server-delivered plugins from the active
+remote `opencode serve` server, and OpenCode Web loads the page server's copy.
+On 2.6.0 to 2.6.6 only the local sidecar loads the GUI. The GUI talks to its
+origin server through the RPC bridge; paths shown in the UI are server-side
+paths.
+
+Server-delivered plugins are confined to their originating server: trust,
+settings, RPC/HTTP requests, sessions/servers/tabs and events stay on that
+server. The GUI subscribes without a `{ server: "*" }` filter (the 2.6.7 host
+rejects wildcard subscriptions for server-delivered plugins) and filters
+`event.serverId`. A plugin from the hub/page server stays mounted while another
+server's session is active, but it is confined to the hub
+(`Sessions.Routed()` and `Servers.Current()` are `null`) and cannot read or
+observe the other server; install the plugin on each server for its sessions.
+Cross-server live data is not supported in 2.6.7 (`anomalyco/opencode#74029`).
+Local-path plugins configured in Desktop's local `opencode.json(c)` are not
+server-scoped.
 
 After installing or upgrading a package whose `exports` or GUI target changed
 (especially 0.3.0 CJS → `gui/plugin.toml`), restart the OpenCode background
