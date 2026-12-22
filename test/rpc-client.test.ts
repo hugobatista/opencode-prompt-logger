@@ -53,6 +53,20 @@ describe("prompt log rpc client", () => {
     expect(listener).toBeUndefined()
   })
 
+  test("passes the active location to method calls", async () => {
+    const options: unknown[] = []
+    const rpc = {
+      status: async (_input: unknown, callOptions: unknown) => {
+        options.push(callOptions)
+        return {}
+      },
+      events: { on: () => () => {} },
+    }
+    const api = promptLogApi({ rpc: () => rpc } as never, { directory: "/workspace" })
+    await api.status()
+    expect(options).toEqual([{ location: { directory: "/workspace" } }])
+  })
+
   test("returns a no-op subscription when the host has no event stream", () => {
     const api = promptLogApi({ rpc: () => ({}) } as never)
     expect(() => api.onSettingsChanged(() => {})()).not.toThrow()

@@ -1,10 +1,15 @@
 /** Error and path-warning text shared by the TUI and the desktop viewer. */
 
 export function errorMessage(cause: unknown): string {
-  if (cause instanceof Error) return cause.message
+  if (cause instanceof Error && cause.message !== "") return cause.message
   if (cause !== null && typeof cause === "object" && "message" in cause) {
-    return String((cause as { message: unknown }).message)
+    const message = (cause as { message?: unknown }).message
+    if (message !== undefined && message !== null) {
+      const text = String(message)
+      if (text !== "") return text
+    }
   }
+  if (typeof cause === "string" && cause !== "") return cause
   return "the prompt logger rpc is unavailable"
 }
 

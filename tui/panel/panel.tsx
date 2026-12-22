@@ -68,7 +68,7 @@ export function LogView(props: {
 }) {
   const [status, setStatus] = createSignal<StatusResponse>()
   const [entries, setEntries] = createSignal<readonly LogSummary[]>([])
-  const debug = createDebugClient(() => props.ctx.client)
+  const debug = createDebugClient(() => props.ctx.client, () => props.ctx.location)
   const [debugInfo, setDebugInfo] = createSignal<DebugInfo>()
   void debug.info().then(setDebugInfo)
   const [cursor, setCursor] = createSignal(0)

@@ -1,6 +1,7 @@
 import { statSync } from "node:fs"
 import { Plugin } from "@opencode/plugin"
 import { PromptLoggerDebugRpc } from "../protocol/debug-rpc"
+import { errorMessage } from "../gui/lib/ui-support"
 import { clearDebug, debugPath, debugSize, writeDebug } from "./debug"
 import {
   CONTEXT_KINDS,
@@ -125,7 +126,7 @@ export default Plugin.define({
   id: "prompt-logger",
   async setup(ctx) {
     function logError(message: string, cause: unknown): void {
-      writeDebug("error", message, cause instanceof Error ? cause.message : String(cause))
+      writeDebug("error", message, errorMessage(cause))
       console.error(`[prompt-logger] ${message}`, cause)
     }
 
@@ -231,7 +232,7 @@ export default Plugin.define({
     const reportError = (error: unknown): void => {
       lastWriteError = {
         at: new Date().toISOString(),
-        message: error instanceof Error ? error.message : String(error),
+        message: errorMessage(error),
       }
       notify("error")
     }

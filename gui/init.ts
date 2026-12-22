@@ -30,7 +30,7 @@ function routedTarget(env: GuiEnv): RpcTarget {
   return { server: routed.serverId, directory: routed.directory }
 }
 
-export default plugin.defineWindow((ctx) => {
+module.exports = plugin.defineWindow((ctx) => {
   const env = createEnv(ctx)
   const panel = createPanel(env)
   const settings = createSettingsPage(env)
