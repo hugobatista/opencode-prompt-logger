@@ -1,7 +1,7 @@
 #:schema ../node_modules/@opencode/plugin/gui-experimental/plugin.schema.json
 id = "prompt-logger"
 name = "Prompt logger"
-version = "0.4.1"
+version = "0.4.2"
 contract = "1.21"
 description = "Inspect assembled prompts and raw provider request bodies from OpenCode Desktop."
 entry = "init.ts"
