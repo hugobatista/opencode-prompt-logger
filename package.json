@@ -91,8 +91,8 @@
   "devDependencies": {
     "@opencode/plugin": "2.6.3",
     "@opencode/theme": "2.6.3",
-    "@opentui/core": "0.9.10",
-    "@opentui/solid": "0.9.12",
+    "@opentui/core": "0.9.17",
+    "@opentui/solid": "0.9.17",
     "@types/bun": "^1.4.1",
     "@types/node": "^26.6.11",
     "solid-js": "1.9.20",
