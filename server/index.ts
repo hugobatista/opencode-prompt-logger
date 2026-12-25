@@ -74,7 +74,7 @@ import {
   type SessionScope,
 } from "../gui/lib/session-scope"
 import { createRuntimeState } from "./runtime-state"
-import { createHeartbeatRuntime } from "./heartbeat"
+import { createHeartbeatRuntime, registerIdleHeartbeatHook } from "./heartbeat"
 import { PLUGIN_VERSION } from "../protocol/version"
 
 type Registration = { dispose: () => Promise<void> }
@@ -124,7 +124,7 @@ function validSessionScopeInput(input: UpdateSessionScopeRequest): boolean {
  * registered even when logging is disabled.
  */
 export default Plugin.define({
-  id: "prompt-logger",
+  id: "greenscape.prompt-logger",
   async setup(ctx) {
     function logError(message: string, cause: unknown): void {
       writeDebug("error", message, errorMessage(cause))
@@ -253,8 +253,8 @@ export default Plugin.define({
     for (const kind of CONTEXT_KINDS) {
       registrations.push(
         await ctx.session.hook(kind, async (event) => {
-          if (kind === "context" && heartbeat !== null) {
-            void heartbeat.onContextHook(event as Record<string, unknown>)
+          if (heartbeat !== null) {
+            void heartbeat.touchModelHook(kind, event as Record<string, unknown>)
           }
           await runtime.refresh()
           if (!runtime.settings.enabled || !runtime.settings.capture) return
@@ -651,6 +651,7 @@ export default Plugin.define({
 
     if (heartbeat !== null) {
       try {
+        registrations.push(await registerIdleHeartbeatHook(ctx, heartbeat))
         await heartbeat.flushSetup()
       } catch (error) {
         logError("could not write greenscape heartbeat", error)
@@ -685,6 +686,7 @@ export default Plugin.define({
       disarmV2(root)
       await registration?.dispose()
       for (const hook of registrations) await hook.dispose()
+      heartbeat?.dispose()
     }
   },
 })

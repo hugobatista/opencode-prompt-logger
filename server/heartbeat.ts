@@ -1,11 +1,19 @@
-import { createHash } from "node:crypto"
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import type { Context } from "@opencode/plugin"
-import { PLUGIN_VERSION } from "../protocol/version"
+import { createRequire } from "node:module"
+import {
+  boundModelFromOpencodeJsonc,
+  configResolvedHash,
+  loadMergedConfigViaCli,
+  modelLimitsForBound,
+} from "./config-hash"
+
+const require = createRequire(import.meta.url)
 
 const HEARTBEAT_KEY = "__greenscape_heartbeat_probe__"
 const MIN_REFRESH_MS = 30_000
+const KEEPALIVE_MS = 120_000
 
 export type ProbeCell = {
   value: boolean
@@ -29,6 +37,7 @@ export type HeartbeatDocument = {
   model_limits: Record<string, { context: number; input: number; output: number }>
   probes: Record<string, ProbeCell>
   config_resolved_hash: string
+  debug_config?: Record<string, unknown>
 }
 
 type GreenscapeManifest = {
@@ -36,15 +45,12 @@ type GreenscapeManifest = {
   opentui_floor?: string
   expected_config_hash?: string
   required_agents?: string[]
+  ignored_config_keys?: string[]
   prompt_logger?: { package?: string; plugin_id?: string }
 }
 
 function utcNow(): string {
   return new Date().toISOString().replace(/\.\d{3}Z$/, "Z")
-}
-
-function sha256Hex(text: string): string {
-  return createHash("sha256").update(text, "utf8").digest("hex")
 }
 
 /** Stable JSON for hashing (match estate ``canonical_json``). */
@@ -90,17 +96,22 @@ export function formatPluginSource(source: unknown): string | null {
   return JSON.stringify(source)
 }
 
-function resolveConfigHash(manifest: GreenscapeManifest | null, plugins: HeartbeatDocument["plugins"]): string {
-  const expected = manifest?.expected_config_hash
-  if (typeof expected === "string" && /^[0-9a-f]{64}$/i.test(expected)) {
-    return expected.toLowerCase()
+function resolvePluginId(liveId: string, source: string | null, manifest: GreenscapeManifest | null): string {
+  const pkg = source ?? ""
+  const pl = manifest?.prompt_logger
+  if (pl?.plugin_id && (pkg.includes("opencode-prompt-logger") || liveId === "prompt-logger")) {
+    return pl.plugin_id
   }
-  return sha256Hex(stableJson({ plugins }))
+  if (pkg.includes("cc-safety-net") || liveId.includes("cc-safety")) return "greenscape.cc-safety-net"
+  if (pkg.includes("opencode-dcp") || liveId === "dcp") return "dcp"
+  if (pkg.includes("greenscape-gate") || liveId.includes("submit")) return "greenscape.submit"
+  if (pkg.includes("plan-readonly")) return "greenscape.plan-readonly"
+  if (pkg.includes("greenscape-resident") || liveId.includes("resident")) return "greenscape.resident"
+  return liveId
 }
 
 function probeTrue(evidence: string): ProbeCell {
-  const at = utcNow()
-  return { value: true, at, evidence }
+  return { value: true, at: utcNow(), evidence }
 }
 
 function writeAtomic(stateDir: string, doc: HeartbeatDocument): void {
@@ -111,11 +122,32 @@ function writeAtomic(stateDir: string, doc: HeartbeatDocument): void {
   renameSync(tmp, dest)
 }
 
+function readPackageVersion(name: string): string {
+  try {
+    const pkg = require(`${name}/package.json`) as { version?: string }
+    return typeof pkg.version === "string" ? pkg.version : ""
+  } catch {
+    return ""
+  }
+}
+
+function resolveVersionTriple(ctx: Context, manifest: GreenscapeManifest | null): {
+  app: string
+  sdk: string
+  opentui: string
+} {
+  const app = ctx.app?.version ?? ""
+  const sdk = readPackageVersion("@opencode/plugin") || manifest?.sdk_version || app
+  const opentui = readPackageVersion("@opentui/core") || manifest?.opentui_floor || ""
+  return { app, sdk, opentui }
+}
+
 async function storageRoundtrip(ctx: Context): Promise<ProbeCell> {
   const token = utcNow()
   try {
     await ctx.storage.set(HEARTBEAT_KEY, token)
     const read = await ctx.storage.get(HEARTBEAT_KEY)
+    await ctx.storage.remove(HEARTBEAT_KEY)
     if (read === token) return probeTrue("plugin storage key ok")
     return { value: false, at: utcNow(), evidence: "storage read mismatch" }
   } catch (error) {
@@ -127,6 +159,14 @@ function executeAbsentProbe(toolIds: readonly string[]): ProbeCell {
   const hasExecute = toolIds.some((id) => id === "execute" || id.endsWith("/execute"))
   if (!hasExecute) return probeTrue("execute not in tool list")
   return { value: false, at: utcNow(), evidence: "execute tool present" }
+}
+
+function formDomainProbe(ctx: Context): ProbeCell {
+  const session = ctx.session as { form?: unknown }
+  if (session.form && typeof session.form === "object") {
+    return probeTrue("session.form domain present")
+  }
+  return { value: false, at: null, evidence: "session.form unavailable" }
 }
 
 function toolHookProbe(event: Record<string, unknown>): ProbeCell | null {
@@ -144,58 +184,40 @@ function contextHookProbe(event: Record<string, unknown>, requestIndex: number):
   return probeTrue(`req#${requestIndex} messages=${msgCount} tools=${toolCount}`)
 }
 
-async function collectPlugins(ctx: Context): Promise<HeartbeatDocument["plugins"]> {
+async function collectPlugins(ctx: Context, manifest: GreenscapeManifest | null): Promise<HeartbeatDocument["plugins"]> {
   try {
     const listed = await ctx.plugin.list()
     const rows = listed?.data ?? []
     return rows
       .filter((row) => row.state?.status === "active")
-      .map((row) => ({
-        id: String(row.id ?? "unknown"),
-        source: formatPluginSource(row.source),
-      }))
+      .map((row) => {
+        const liveId = String(row.id ?? "unknown")
+        const source = formatPluginSource(row.source)
+        return {
+          id: resolvePluginId(liveId, source, manifest),
+          source,
+        }
+      })
   } catch {
     return []
   }
 }
 
-function collectAgents(ctx: Context, manifest: GreenscapeManifest | null): string[] {
+function collectAgents(ctx: Context): string[] {
   try {
-    const live = ctx.agent.list().map((agent) => String(agent.id))
-    if (live.length > 0) return live
+    return ctx.agent.list().map((agent) => String(agent.id))
   } catch {
-    // fall through
+    return []
   }
-  const required = manifest?.required_agents
-  if (Array.isArray(required)) return required.map(String)
-  return []
-}
-
-function collectModelLimits(ctx: Context): HeartbeatDocument["model_limits"] {
-  const out: HeartbeatDocument["model_limits"] = {}
-  try {
-    for (const model of ctx.model.list()) {
-      const limit = (model as { limit?: { context?: number; input?: number; output?: number } }).limit
-      if (!limit) continue
-      const context = limit.context ?? limit.input
-      const input = limit.input ?? limit.context
-      const output = limit.output
-      if (context === undefined || input === undefined || output === undefined) continue
-      const provider = (model as { providerID?: string }).providerID ?? "local"
-      const id = (model as { id?: string }).id ?? "main"
-      const alias = `${provider}/${id}`
-      out[alias] = { context, input, output }
-    }
-  } catch {
-    // optional
-  }
-  return out
 }
 
 export type HeartbeatRuntime = {
-  onContextHook(event: Record<string, unknown>): Promise<void>
+  touchModelHook(kind: string, event: Record<string, unknown>): Promise<void>
   flushSetup(): Promise<void>
+  dispose(): void
 }
+
+type Registration = { dispose: () => Promise<void> }
 
 export async function createHeartbeatRuntime(ctx: Context): Promise<HeartbeatRuntime | null> {
   const directory = ctx.location?.directory
@@ -205,18 +227,33 @@ export async function createHeartbeatRuntime(ctx: Context): Promise<HeartbeatRun
   const manifest = loadGreenscapeManifest(directory)
   let lastWrittenAt = 0
   let requestIndex = 0
+  let mergedConfig: Record<string, unknown> | null = null
   let probes: Record<string, ProbeCell> = {
     idle_hook_fired: { value: false, at: null },
   }
 
-  const build = async (patch: Record<string, ProbeCell>): Promise<void> => {
-    probes = { ...probes, ...patch }
-    const plugins = await collectPlugins(ctx)
-    const agents = collectAgents(ctx, manifest)
-    const model_limits = collectModelLimits(ctx)
-    const appVersion = ctx.app?.version ?? ""
-    const sdk = manifest?.sdk_version ?? appVersion
-    const opentui = manifest?.opentui_floor ?? ""
+  const build = async (patch: Record<string, ProbeCell>, force = false): Promise<void> => {
+    if (Object.keys(patch).length > 0) {
+      probes = { ...probes, ...patch }
+    }
+    const now = Date.now()
+    if (!force && now - lastWrittenAt < MIN_REFRESH_MS) {
+      return
+    }
+
+    if (mergedConfig === null) {
+      try {
+        mergedConfig = await loadMergedConfigViaCli(directory)
+      } catch {
+        mergedConfig = {}
+      }
+    }
+
+    const plugins = await collectPlugins(ctx, manifest)
+    const agents = collectAgents(ctx)
+    const versions = resolveVersionTriple(ctx, manifest)
+    const bound = boundModelFromOpencodeJsonc(directory)
+    const model_limits = modelLimitsForBound(mergedConfig, bound)
 
     const location: HeartbeatDocument["location"] = {
       directory,
@@ -224,58 +261,65 @@ export async function createHeartbeatRuntime(ctx: Context): Promise<HeartbeatRun
       canonical: ctx.location?.project?.canonical ? String(ctx.location.project.canonical) : directory,
     }
 
+    const hash = configResolvedHash(mergedConfig, directory, manifest?.ignored_config_keys)
+
     const doc: HeartbeatDocument = {
       schema_version: 1,
       written_at: utcNow(),
-      app_version: appVersion,
-      plugin_sdk_version: sdk,
-      opentui_version: opentui,
+      app_version: versions.app,
+      plugin_sdk_version: versions.sdk,
+      opentui_version: versions.opentui,
       location,
       plugins,
       agents,
       model_limits,
       probes,
-      config_resolved_hash: resolveConfigHash(manifest, plugins),
+      config_resolved_hash: hash,
+      debug_config: mergedConfig,
     }
 
     writeAtomic(stateDir, doc)
     lastWrittenAt = Date.now()
   }
 
-  const maybeThrottle = async (patch: Record<string, ProbeCell>, force = false): Promise<void> => {
-    const now = Date.now()
-    if (!force && now - lastWrittenAt < MIN_REFRESH_MS) return
-    await build(patch)
-  }
+  const keepalive = setInterval(() => {
+    void build({}, true)
+  }, KEEPALIVE_MS)
+  ;(keepalive as { unref?: () => void }).unref?.()
 
   return {
     async flushSetup() {
       const toolIds = ctx.tool.list().map((tool) => String(tool.id))
-      const storage = await storageRoundtrip(ctx)
       const initial: Record<string, ProbeCell> = {
-        storage_roundtrip: storage,
+        storage_roundtrip: await storageRoundtrip(ctx),
         execute_state_absent: executeAbsentProbe(toolIds),
-        form_reply_available: {
-          value: false,
-          at: null,
-          evidence: "session form probe not run at setup",
-        },
+        form_reply_available: formDomainProbe(ctx),
       }
-      await build(initial)
+      await build(initial, true)
     },
 
-    async onContextHook(event) {
-      requestIndex += 1
-      const patch: Record<string, ProbeCell> = {
-        context_hook_fired: contextHookProbe(event, requestIndex),
+    async touchModelHook(kind, event) {
+      const patch: Record<string, ProbeCell> = {}
+      if (kind === "context") {
+        requestIndex += 1
+        patch.context_hook_fired = contextHookProbe(event, requestIndex)
+        const toolProbe = toolHookProbe(event)
+        if (toolProbe !== null) patch.tool_hook_fired = toolProbe
       }
-      const toolProbe = toolHookProbe(event)
-      if (toolProbe !== null) patch.tool_hook_fired = toolProbe
-      await maybeThrottle(patch, requestIndex === 1)
+      if (kind === "experimental.idle" || kind === "idle") {
+        patch.idle_hook_fired = probeTrue("experimental.idle hook")
+      }
+      await build(patch, kind === "context" && requestIndex === 1)
+    },
+
+    dispose() {
+      clearInterval(keepalive)
     },
   }
 }
 
-export function heartbeatEnabledForTests(): { packageVersion: string } {
-  return { packageVersion: PLUGIN_VERSION }
+export async function registerIdleHeartbeatHook(ctx: Context, runtime: HeartbeatRuntime): Promise<Registration> {
+  return ctx.session.hook("experimental.idle", async () => {
+    await runtime.touchModelHook("experimental.idle", {})
+  })
 }

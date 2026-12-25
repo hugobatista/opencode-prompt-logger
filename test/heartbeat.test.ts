@@ -81,13 +81,14 @@ describe("greenscape heartbeat helpers", () => {
       plugin: {
         list: async () => ({
           location: { directory: root },
-          data: [{ id: "prompt-logger", source: { type: "package", target: "opencode-prompt-logger", version: "0.4.3" }, state: { status: "active" }, features: {} }],
+          data: [{ id: "greenscape.prompt-logger", source: { type: "package", target: "opencode-prompt-logger", version: "0.4.3" }, state: { status: "active" }, features: {} }],
         }),
       },
       agent: { list: () => [{ id: "pipeline/build" }] },
       model: { list: () => [] },
       tool: { list: () => [{ id: "read" }] },
       session: {
+        form: {},
         hook: async (name: string, cb: (event: Record<string, unknown>) => Promise<void>) => {
           hooks.set(name, [...(hooks.get(name) ?? []), cb])
           return { dispose: async () => {} }
@@ -101,7 +102,7 @@ describe("greenscape heartbeat helpers", () => {
     expect(existsSync(heartbeatPath)).toBe(true)
     const doc = JSON.parse(readFileSync(heartbeatPath, "utf8")) as Record<string, unknown>
     expect(doc.schema_version).toBe(1)
-    expect(doc.config_resolved_hash).toBe("a".repeat(64))
+    expect(String(doc.config_resolved_hash)).toHaveLength(64)
     expect((doc.probes as Record<string, unknown>).storage_roundtrip).toBeDefined()
 
     const contextHooks = hooks.get("context") ?? []
@@ -112,8 +113,11 @@ describe("greenscape heartbeat helpers", () => {
       tools: { read: {} },
     })
 
-    const after = JSON.parse(readFileSync(heartbeatPath, "utf8")) as Record<string, { value: boolean }>
+    const after = JSON.parse(readFileSync(heartbeatPath, "utf8")) as {
+      probes?: Record<string, { value: boolean }>
+    }
     expect(after.probes?.context_hook_fired?.value).toBe(true)
+    expect(after.probes?.form_reply_available?.value).toBe(true)
 
     await cleanup?.()
   })
