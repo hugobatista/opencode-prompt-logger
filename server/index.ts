@@ -74,6 +74,7 @@ import {
   type SessionScope,
 } from "../gui/lib/session-scope"
 import { createRuntimeState } from "./runtime-state"
+import { createHeartbeatRuntime } from "./heartbeat"
 import { PLUGIN_VERSION } from "../protocol/version"
 
 type Registration = { dispose: () => Promise<void> }
@@ -246,10 +247,15 @@ export default Plugin.define({
       onError: reportError,
     })
 
+    const heartbeat = await createHeartbeatRuntime(ctx)
+
     const registrations: Registration[] = []
     for (const kind of CONTEXT_KINDS) {
       registrations.push(
         await ctx.session.hook(kind, async (event) => {
+          if (kind === "context" && heartbeat !== null) {
+            void heartbeat.onContextHook(event as Record<string, unknown>)
+          }
           await runtime.refresh()
           if (!runtime.settings.enabled || !runtime.settings.capture) return
           if (!sessionAllowed(runtime.scope, event.sessionID)) return
@@ -642,6 +648,14 @@ export default Plugin.define({
       })
 
     if (registration !== null) events = registration.events as unknown as EventSink
+
+    if (heartbeat !== null) {
+      try {
+        await heartbeat.flushSetup()
+      } catch (error) {
+        logError("could not write greenscape heartbeat", error)
+      }
+    }
 
     await ctx.rpc.register(PromptLoggerDebugRpc, {
       info: async () => ({ path: debugPath(), bytes: debugSize() }),
