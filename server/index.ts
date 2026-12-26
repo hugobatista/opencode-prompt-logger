@@ -247,14 +247,22 @@ export default Plugin.define({
       onError: reportError,
     })
 
-    const heartbeat = await createHeartbeatRuntime(ctx)
+    const heartbeat = await createHeartbeatRuntime(ctx as unknown as import("./heartbeat").HeartbeatCtx)
+
+    if (heartbeat !== null) {
+      try {
+        await heartbeat.flushSetup()
+      } catch (error: unknown) {
+        logError("could not write greenscape heartbeat (setup)", error)
+      }
+    }
 
     const registrations: Registration[] = []
     for (const kind of CONTEXT_KINDS) {
       registrations.push(
         await ctx.session.hook(kind, async (event) => {
           if (heartbeat !== null) {
-            void heartbeat.touchModelHook(kind, event as Record<string, unknown>)
+            void heartbeat.touchModelHook(kind, event as unknown as Record<string, unknown>)
           }
           await runtime.refresh()
           if (!runtime.settings.enabled || !runtime.settings.capture) return
@@ -651,10 +659,13 @@ export default Plugin.define({
 
     if (heartbeat !== null) {
       try {
-        registrations.push(await registerIdleHeartbeatHook(ctx, heartbeat))
-        await heartbeat.flushSetup()
+        const idleHook = await registerIdleHeartbeatHook(
+          ctx as unknown as import("./heartbeat").HeartbeatCtx,
+          heartbeat,
+        )
+        if (idleHook !== null) registrations.push(idleHook)
       } catch (error) {
-        logError("could not write greenscape heartbeat", error)
+        logError("could not register greenscape heartbeat idle hook", error)
       }
     }
 

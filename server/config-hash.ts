@@ -106,7 +106,10 @@ export function modelLimitsForBound(
   boundRef: string | null,
 ): Record<string, { context: number; input: number; output: number }> {
   if (boundRef === null || boundRef === "" || !boundRef.includes("/")) return {}
-  const [providerId, modelId] = boundRef.split("/", 2)
+  const parts = boundRef.split("/", 2)
+  const providerId = parts[0]
+  const modelId = parts[1]
+  if (providerId === undefined || modelId === undefined) return {}
   const providers = merged.providers
   if (!providers || typeof providers !== "object") return {}
   const provider = (providers as Record<string, unknown>)[providerId]

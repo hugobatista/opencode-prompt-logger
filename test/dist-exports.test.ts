@@ -16,7 +16,7 @@ describe("built package entrypoints", () => {
     const server = (await import(pathToFileURL(join(root, "dist", "index.js")).href)) as {
       default?: { id?: unknown; setup?: unknown }
     }
-    expect(server.default?.id).toBe("prompt-logger")
+    expect(server.default?.id).toBe("greenscape.prompt-logger")
     expect(typeof server.default?.setup).toBe("function")
 
     const rpc = (await import(pathToFileURL(join(root, "dist", "rpc.js")).href)) as {

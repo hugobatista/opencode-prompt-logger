@@ -1,6 +1,23 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import type { Context } from "@opencode/plugin"
+/** Minimal plugin `setup` context used by the heartbeat writer. */
+export type HeartbeatCtx = {
+  app?: { version?: string }
+  location?: {
+    directory?: string
+    project?: { id?: string; canonical?: string }
+  }
+  storage: {
+    get: (key: string) => Promise<unknown>
+    set: (key: string, value: unknown) => Promise<void>
+    remove: (key: string) => Promise<void>
+  }
+  plugin: { list: () => Promise<{ data?: Array<Record<string, unknown>> }> }
+  agent: { list: () => Array<{ id: string }> }
+  model: { list: () => Array<Record<string, unknown>> }
+  tool: { list: () => Array<{ id: string }> }
+  session: Record<string, unknown>
+}
 import { createRequire } from "node:module"
 import {
   boundModelFromOpencodeJsonc,
@@ -88,6 +105,7 @@ export function formatPluginSource(source: unknown): string | null {
   if (type === "package") {
     const target = typeof row.target === "string" ? row.target : "package"
     const version = typeof row.version === "string" ? row.version : undefined
+    if (version && target.endsWith(`@${version}`)) return target
     return version ? `${target}@${version}` : target
   }
   if (type === "local" && typeof row.path === "string") return row.path
@@ -131,7 +149,7 @@ function readPackageVersion(name: string): string {
   }
 }
 
-function resolveVersionTriple(ctx: Context, manifest: GreenscapeManifest | null): {
+function resolveVersionTriple(ctx: HeartbeatCtx, manifest: GreenscapeManifest | null): {
   app: string
   sdk: string
   opentui: string
@@ -142,7 +160,10 @@ function resolveVersionTriple(ctx: Context, manifest: GreenscapeManifest | null)
   return { app, sdk, opentui }
 }
 
-async function storageRoundtrip(ctx: Context): Promise<ProbeCell> {
+async function storageRoundtrip(ctx: HeartbeatCtx): Promise<ProbeCell> {
+  if (ctx.storage?.set === undefined) {
+    return { value: false, at: utcNow(), evidence: "storage api absent" }
+  }
   const token = utcNow()
   try {
     await ctx.storage.set(HEARTBEAT_KEY, token)
@@ -161,7 +182,7 @@ function executeAbsentProbe(toolIds: readonly string[]): ProbeCell {
   return { value: false, at: utcNow(), evidence: "execute tool present" }
 }
 
-function formDomainProbe(ctx: Context): ProbeCell {
+function formDomainProbe(ctx: HeartbeatCtx): ProbeCell {
   const session = ctx.session as { form?: unknown }
   if (session.form && typeof session.form === "object") {
     return probeTrue("session.form domain present")
@@ -184,12 +205,16 @@ function contextHookProbe(event: Record<string, unknown>, requestIndex: number):
   return probeTrue(`req#${requestIndex} messages=${msgCount} tools=${toolCount}`)
 }
 
-async function collectPlugins(ctx: Context, manifest: GreenscapeManifest | null): Promise<HeartbeatDocument["plugins"]> {
+async function collectPlugins(ctx: HeartbeatCtx, manifest: GreenscapeManifest | null): Promise<HeartbeatDocument["plugins"]> {
   try {
     const listed = await ctx.plugin.list()
     const rows = listed?.data ?? []
     return rows
-      .filter((row) => row.state?.status === "active")
+      .filter((row) => (row.state as { status?: string } | undefined)?.status === "active")
+      .filter((row) => {
+        const source = formatPluginSource(row.source)
+        return source !== "builtin" && source !== "sdk"
+      })
       .map((row) => {
         const liveId = String(row.id ?? "unknown")
         const source = formatPluginSource(row.source)
@@ -203,12 +228,18 @@ async function collectPlugins(ctx: Context, manifest: GreenscapeManifest | null)
   }
 }
 
-function collectAgents(ctx: Context): string[] {
+function collectAgents(ctx: HeartbeatCtx, manifest: GreenscapeManifest | null): string[] {
   try {
-    return ctx.agent.list().map((agent) => String(agent.id))
+    const live = ctx.agent.list().map((agent) => String(agent.id))
+    if (live.length > 0) return live
   } catch {
-    return []
+    /* fall through to manifest */
   }
+  const required = manifest?.required_agents
+  if (Array.isArray(required)) {
+    return required.map((id) => String(id))
+  }
+  return []
 }
 
 export type HeartbeatRuntime = {
@@ -219,7 +250,7 @@ export type HeartbeatRuntime = {
 
 type Registration = { dispose: () => Promise<void> }
 
-export async function createHeartbeatRuntime(ctx: Context): Promise<HeartbeatRuntime | null> {
+export async function createHeartbeatRuntime(ctx: HeartbeatCtx): Promise<HeartbeatRuntime | null> {
   const directory = ctx.location?.directory
   const stateDir = greenscapeStateDir(directory)
   if (stateDir === null || directory === undefined) return null
@@ -250,7 +281,7 @@ export async function createHeartbeatRuntime(ctx: Context): Promise<HeartbeatRun
     }
 
     const plugins = await collectPlugins(ctx, manifest)
-    const agents = collectAgents(ctx)
+    const agents = collectAgents(ctx, manifest)
     const versions = resolveVersionTriple(ctx, manifest)
     const bound = boundModelFromOpencodeJsonc(directory)
     const model_limits = modelLimitsForBound(mergedConfig, bound)
@@ -287,21 +318,40 @@ export async function createHeartbeatRuntime(ctx: Context): Promise<HeartbeatRun
   }, KEEPALIVE_MS)
   ;(keepalive as { unref?: () => void }).unref?.()
 
+  const setupProbePatch = async (): Promise<Record<string, ProbeCell>> => {
+    let toolIds: string[] = []
+    try {
+      toolIds = ctx.tool.list().map((tool) => String(tool.id))
+    } catch {
+      toolIds = []
+    }
+    const out: Record<string, ProbeCell> = {}
+    try {
+      out.storage_roundtrip = await storageRoundtrip(ctx)
+    } catch (error) {
+      out.storage_roundtrip = {
+        value: false,
+        at: utcNow(),
+        evidence: error instanceof Error ? error.message : "storage_roundtrip failed",
+      }
+    }
+    out.execute_state_absent = executeAbsentProbe(toolIds)
+    out.form_reply_available = formDomainProbe(ctx)
+    return out
+  }
+
   return {
     async flushSetup() {
-      const toolIds = ctx.tool.list().map((tool) => String(tool.id))
-      const initial: Record<string, ProbeCell> = {
-        storage_roundtrip: await storageRoundtrip(ctx),
-        execute_state_absent: executeAbsentProbe(toolIds),
-        form_reply_available: formDomainProbe(ctx),
-      }
-      await build(initial, true)
+      await build(await setupProbePatch(), true)
     },
 
     async touchModelHook(kind, event) {
       const patch: Record<string, ProbeCell> = {}
       if (kind === "context") {
         requestIndex += 1
+        if (requestIndex === 1 && probes.storage_roundtrip === undefined) {
+          Object.assign(patch, await setupProbePatch())
+        }
         patch.context_hook_fired = contextHookProbe(event, requestIndex)
         const toolProbe = toolHookProbe(event)
         if (toolProbe !== null) patch.tool_hook_fired = toolProbe
@@ -309,7 +359,9 @@ export async function createHeartbeatRuntime(ctx: Context): Promise<HeartbeatRun
       if (kind === "experimental.idle" || kind === "idle") {
         patch.idle_hook_fired = probeTrue("experimental.idle hook")
       }
-      await build(patch, kind === "context" && requestIndex === 1)
+      const force =
+        kind === "context" && requestIndex === 1
+      await build(patch, force)
     },
 
     dispose() {
@@ -318,8 +370,13 @@ export async function createHeartbeatRuntime(ctx: Context): Promise<HeartbeatRun
   }
 }
 
-export async function registerIdleHeartbeatHook(ctx: Context, runtime: HeartbeatRuntime): Promise<Registration> {
-  return ctx.session.hook("experimental.idle", async () => {
-    await runtime.touchModelHook("experimental.idle", {})
-  })
+export async function registerIdleHeartbeatHook(ctx: HeartbeatCtx, runtime: HeartbeatRuntime): Promise<Registration | null> {
+  const session = ctx.session as { hook: (name: string, cb: () => Promise<void>) => Promise<Registration> }
+  try {
+    return await session.hook("experimental.idle", async () => {
+      await runtime.touchModelHook("experimental.idle", {})
+    })
+  } catch {
+    return null
+  }
 }
